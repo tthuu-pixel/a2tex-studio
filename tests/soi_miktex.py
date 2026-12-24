@@ -1,7 +1,7 @@
 import os, subprocess, sys, tempfile
 from pathlib import Path
 sys.stdout.reconfigure(encoding="utf-8")
-T = Path(tempfile.mkdtemp()); f = T / "fmt"; g = T / "goc"; o = T / "ra"
+T = Path(tempfile.mkdtemp()).resolve(); f = T / "fmt"; g = T / "goc"; o = T / "ra"
 for d in (f, g, o): d.mkdir()
 (f / "d.tex").write_text("\\documentclass{article}\\usepackage{amsmath}\\dump\n")
 (g / "phu.tex").write_text("PHU\n")
@@ -20,11 +20,18 @@ thu("undump day du", f"-undump={(f/'ff.fmt').as_posix()}")
 thu("&", "&" + (f/'ff').as_posix())
 thu("cwd=fmt, TEXINPUTS", "-fmt=ff", cwd=f, TEXINPUTS=f"{g};{o};")
 thu("cwd=fmt, include-directory", "-undump=ff", f"-include-directory={g}", cwd=f)
+print((Path(os.environ["LOCALAPPDATA"]) / "MiKTeX/miktex/log/pdflatex.log").read_text(errors="replace")[-1800:])
+u = Path(os.environ["LOCALAPPDATA"]) / "MiKTeX/miktex/data/le"
+print([str(x) for x in Path(os.environ["LOCALAPPDATA"], "MiKTeX").rglob("*.fmt")], [str(x) for x in Path("C:/ProgramData/MiKTeX").rglob("*.fmt")])
+import shutil
+(u / "pdftex").mkdir(parents=True, exist_ok=True); shutil.copy(f / "ff.fmt", u / "pdftex" / "ff.fmt")
+thu("fmt trong data/le/pdftex", "-undump=ff")
 for x in ("ff.fmt",): (g / x).write_bytes((f / x).read_bytes())
 thu("fmt trong cwd", "-fmt=ff")
 thu("khong fmt")
 print("----- LOG"); p = subprocess.run(["pdflatex", *c, str(g / "x.tex")], cwd=g, capture_output=True)
 (g / "x.tex").write_text("\\documentclass{article}\\begin{document}\nA\n\\lenhsai\n\\end{document}\n")
+c += ["--max-print-line=2000"]
 for e in ({}, {"max_print_line": "2000"}):
     for x in o.glob("j.*"): x.unlink()
     r = chay(*c, g / "x.tex", **e); print("ENV", e, "STDOUT", r[-700:]); print("LOG", (o / "j.log").read_bytes()[-1500:] if (o / "j.log").exists() else None, list(o.iterdir()))
