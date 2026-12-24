@@ -1,0 +1,20 @@
+name: Soi MiKTeX
+on: {push: {branches: [soi]}}
+jobs:
+  a:
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.13'}
+      - shell: pwsh
+        run: |
+          choco install miktex -y --no-progress | Select-Object -Last 2
+          $b = 'C:\Program Files\MiKTeX\miktex\bin\x64'
+          echo $b >> $env:GITHUB_PATH
+          & "$b\initexmf.exe" --admin --set-config-value '[MPM]AutoInstall=1'
+          & "$b\initexmf.exe" --set-config-value '[MPM]AutoInstall=1'
+          & "$b\miktex.exe" --admin packages update-package-database
+          & "$b\miktex.exe" packages update-package-database
+          exit 0
+      - run: python tests/soi_miktex.py
