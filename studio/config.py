@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import subprocess
+import tempfile
+from functools import lru_cache
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 DEFAULT_LATEX_ROOT = ""
 # App không có console: thiếu cờ này thì mỗi lần gọi pdflatex nháy một cửa sổ đen.
@@ -27,10 +30,30 @@ def get_app_data_dir() -> Path:
 
 
 def get_local_cache_dir() -> Path:
-    base = Path(os.environ.get("LOCALAPPDATA", Path.home() / ".cache"))
-    d = base / "A2Tex-Studio-Public"
+    d = Path(os.environ.get("LOCALAPPDATA", Path.home() / ".cache")) / "A2Tex-Studio-Public"
+    if not str(d).isascii():
+        d = _thu_muc_khong_dau(str(d)) or d
     d.mkdir(parents=True, exist_ok=True)
     return d
+
+
+@lru_cache(maxsize=2)
+def _thu_muc_khong_dau(goc: str) -> Optional[Path]:
+    """Tên tài khoản Windows có dấu ("Nguyễn Ấn"): pdflatex không nạp được .fmt, synctex không mở được PDF
+    ở đường dẫn đó. Dùng một thư mục trong ProgramData, chỉ tài khoản này đọc được."""
+    d = Path(os.environ.get("ProgramData") or tempfile.gettempdir()) / "A2Tex-Studio" / hashlib.sha1(goc.encode()).hexdigest()[:12]
+    try:
+        moi = not d.is_dir()
+        d.mkdir(parents=True, exist_ok=True)
+        if moi and os.name == "nt":
+            ten = f"{os.environ.get('USERDOMAIN', '.')}\\{os.environ['USERNAME']}"
+            subprocess.run(["icacls", str(d), "/inheritance:r", "/grant:r", f"{ten}:(OI)(CI)F", "*S-1-5-18:(OI)(CI)F"],
+                           creationflags=KHONG_HIEN_CONSOLE, capture_output=True, timeout=20, check=True)
+        (d / "thu.tmp").write_bytes(b"")
+        (d / "thu.tmp").unlink()
+        return d if str(d).isascii() else None
+    except (OSError, KeyError, subprocess.SubprocessError):
+        return None
 
 
 def get_fmt_cache_dir() -> Path:

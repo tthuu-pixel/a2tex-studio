@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import time
 from dataclasses import dataclass
@@ -14,6 +15,7 @@ from typing import Callable, List, Optional, Tuple
 
 from studio.config import KHONG_HIEN_CONSOLE, get_fmt_cache_dir
 from studio.core.main_vault import MainProfile
+from studio.core.tex import moi_truong, tham_so
 
 # Lines in a Main preamble that should run AFTER format loading
 _POST_FMT_PATTERNS = (
@@ -73,8 +75,18 @@ def extract_preamble_split(main_tex: Path) -> Tuple[str, str, List[Path]]:
     return "\n".join(dump_lines), "\n".join(post_lines), deps
 
 
-def compute_deps_hash(dump_preamble: str, deps: List[Path]) -> str:
+def _dau_vet_tex(lenh: str) -> str:
+    """Nơi đặt và ngày của pdflatex: .fmt tạo bằng bản TeX khác thì không nạp được."""
+    tep = shutil.which(lenh) or ""
+    try:
+        return f"{os.path.realpath(tep)}:{os.stat(tep).st_mtime_ns}" if tep else ""
+    except OSError:
+        return tep
+
+
+def compute_deps_hash(dump_preamble: str, deps: List[Path], lenh: str) -> str:
     h = hashlib.sha256()
+    h.update(_dau_vet_tex(lenh).encode("utf-8"))
     h.update(dump_preamble.encode("utf-8"))
     for p in sorted({d.resolve() for d in deps}):
         try:
@@ -113,7 +125,7 @@ class FmtManager:
         if not profile.exists:
             return ("Thiếu file Main", None)
         dump_pre, _, deps = extract_preamble_split(Path(profile.path))
-        dep_hash = compute_deps_hash(dump_pre, deps)
+        dep_hash = compute_deps_hash(dump_pre, deps, self.pdflatex_cmd)
         job_name = f"main_{profile.id}_{dep_hash}"
         fmt_file = self.fmt_dir / f"{job_name}.fmt"
         if fmt_file.is_file():
@@ -134,7 +146,7 @@ class FmtManager:
             )
 
         dump_pre, post_pre, deps = extract_preamble_split(main_path)
-        dep_hash = compute_deps_hash(dump_pre, deps)
+        dep_hash = compute_deps_hash(dump_pre, deps, self.pdflatex_cmd)
         job_name = f"main_{profile.id}_{dep_hash}"
         fmt_file = self.fmt_dir / f"{job_name}.fmt"
 
@@ -169,16 +181,14 @@ class FmtManager:
             on_log(f"[FMT] Đang biên dịch trước preamble cho {profile.name} (chỉ chạy 1 lần)...")
 
         cmd = [
-            self.pdflatex_cmd,
+            *tham_so(self.pdflatex_cmd),
             "-ini",
             "-interaction=nonstopmode",
             f"-jobname={job_name}",
             f"-output-directory={self.fmt_dir}",
             "&pdflatex",
-            str(dump_tex),
+            f'"{dump_tex.as_posix()}"',  # thiếu ngoặc kép thì đường dẫn có khoảng trắng bị cắt đôi
         ]
-        env = os.environ.copy()
-        env["TEXINPUTS"] = os.pathsep.join((profile.root_dir, str(self.fmt_dir), "")) + env.get("TEXINPUTS", "")
 
         try:
             proc = subprocess.run(
@@ -189,7 +199,7 @@ class FmtManager:
                 text=True,
                 encoding="utf-8",
                 errors="replace",
-                env=env,
+                env=moi_truong(tim=(profile.root_dir, self.fmt_dir)),
                 timeout=120,
             )
         except Exception as exc:
@@ -255,7 +265,7 @@ class FmtManager:
             preamble_lines.append(f"\\input{{{str(tikzset_file).replace(chr(92), '/')}}}")
 
         preamble = "\n".join(preamble_lines)
-        dep_hash = compute_deps_hash(preamble, deps)
+        dep_hash = compute_deps_hash(preamble, deps, self.pdflatex_cmd)
         job_name = f"tikz_preview_{dep_hash}"
         fmt_file = self.fmt_dir / f"{job_name}.fmt"
 
@@ -272,13 +282,13 @@ class FmtManager:
         dump_tex.write_text(preamble + "\n\\dump\n", encoding="utf-8")
 
         cmd = [
-            self.pdflatex_cmd,
+            *tham_so(self.pdflatex_cmd),
             "-ini",
             "-interaction=nonstopmode",
             f"-jobname={job_name}",
             f"-output-directory={self.fmt_dir}",
             "&pdflatex",
-            str(dump_tex),
+            f'"{dump_tex.as_posix()}"',  # thiếu ngoặc kép thì đường dẫn có khoảng trắng bị cắt đôi
         ]
         try:
             subprocess.run(

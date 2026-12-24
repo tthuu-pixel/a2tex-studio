@@ -1,4 +1,5 @@
-# Chạy app thật với TeX Live trên Windows: biên dịch, SyncTeX, macro, lưu tệp.
+# Chạy app thật trên Windows với nhiều bản TeX: biên dịch, SyncTeX, macro, lưu tệp, từng môi trường LaTeX.
+# Thư mục thử có tên "Nguyễn Ấn" để bắt lỗi đường dẫn có dấu và khoảng trắng.
 name: Thử app với TeX Live
 
 on:
@@ -10,10 +11,24 @@ on:
 permissions:
   contents: read
 
+env:
+  PYTHONUTF8: 1
+
 jobs:
-  windows:
-    runs-on: windows-latest
-    timeout-minutes: 45
+  texlive:
+    name: TeX Live ${{ matrix.tl }}, ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {tl: '2022', os: windows-2022}
+          - {tl: '2023', os: windows-2022}
+          - {tl: '2024', os: windows-2025}
+          - {tl: '2025', os: windows-2025}
+          - {tl: 'moi', os: windows-2022}
+          - {tl: 'moi', os: windows-2025}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -24,25 +39,70 @@ jobs:
         id: tex
         with:
           path: C:\texlive
-          key: texlive-${{ hashFiles('.github/workflows/thu-app.yml') }}
-      - name: Cài TeX Live từ CTAN
+          key: texlive-${{ matrix.tl }}-${{ matrix.os }}-v2
+      - name: Cài TeX Live
         if: steps.tex.outputs.cache-hit != 'true'
         shell: pwsh
         run: |
-          $m = 'https://mirror.ctan.org/systems/texlive/tlnet'
+          $m = if ('${{ matrix.tl }}' -eq 'moi') { 'https://mirror.ctan.org/systems/texlive/tlnet' }
+               else { 'https://ftp.math.utah.edu/pub/tex/historic/systems/texlive/${{ matrix.tl }}/tlnet-final' }
+          $kho = if ('${{ matrix.tl }}' -eq 'moi') { @() } else { @('-repository', $m) }
           curl.exe -fsSL --retry 5 -o tl.zip "$m/install-tl.zip"
           Expand-Archive tl.zip tl
           @('selected_scheme scheme-basic', 'TEXDIR C:/texlive', 'TEXMFLOCAL C:/texlive/texmf-local',
             'TEXMFSYSVAR C:/texlive/texmf-var', 'TEXMFSYSCONFIG C:/texlive/texmf-config',
             'tlpdbopt_install_docfiles 0', 'tlpdbopt_install_srcfiles 0', 'tlpdbopt_desktop_integration 0',
             'tlpdbopt_file_assocs 0', 'tlpdbopt_w32_multi_user 0') | Set-Content -Encoding ascii tl.profile
-          & (Get-ChildItem tl/*/install-tl-windows.bat).FullName -no-gui -profile "$PWD/tl.profile"
-          & C:/texlive/bin/windows/tlmgr.bat install synctex collection-latexrecommended subfiles import vntex `
+          & (Get-ChildItem tl/*/install-tl-windows.bat).FullName -no-gui -profile "$PWD/tl.profile" @kho
+          $b = (Get-ChildItem C:/texlive/bin/win*/pdflatex.exe).DirectoryName
+          & "$b/tlmgr.bat" install synctex collection-latexrecommended subfiles import vntex `
             standalone currfile filehook svn-prov adjustbox collectbox varwidth preview pgfplots tikz-3dplot tkz-euclide `
-            tkz-base tkz-tab pgf-pie fontawesome mathtools numprint
+            tkz-base tkz-tab pgf-pie fontawesome mathtools numprint xpatch xifthen ifmtarg
           exit 0
-      - run: echo C:/texlive/bin/windows >> $env:GITHUB_PATH
-      - run: where.exe pdflatex synctex
-      - run: python tests/thu_app.py
+      - run: (Get-ChildItem C:/texlive/bin/win*/pdflatex.exe).DirectoryName >> $env:GITHUB_PATH
+      - run: pdflatex --version; where.exe pdflatex synctex
+      - name: Thử với tên tài khoản "Nguyễn Ấn"
+        run: python tests/thu_app.py
+      - name: Thử với tên tài khoản "Nguyen Van A"
+        if: always()
         env:
-          PYTHONUTF8: 1
+          A2TEX_TEN_THU: Nguyen Van A
+        run: python tests/thu_app.py
+
+  miktex:
+    name: MiKTeX, windows-2025
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - run: pip install -r dong-goi/yeu-cau.txt
+      - name: Cài MiKTeX
+        shell: pwsh
+        run: |
+          choco install miktex -y --no-progress
+          $b = 'C:\Program Files\MiKTeX\miktex\bin\x64'
+          echo $b >> $env:GITHUB_PATH
+          & "$b\initexmf.exe" --admin --set-config-value '[MPM]AutoInstall=1'
+          & "$b\initexmf.exe" --set-config-value '[MPM]AutoInstall=1'
+          & "$b\miktex.exe" --admin packages update-package-database
+          & "$b\miktex.exe" packages update-package-database
+          exit 0
+      - name: Tải sẵn các gói hay dùng
+        shell: pwsh
+        run: |
+          @('\documentclass[tikz]{standalone}', '\usepackage[utf8]{vietnam}', '\usepackage{amsmath,amssymb,mathtools}',
+            '\usepackage{tikz-3dplot,tkz-euclide,tkz-tab,pgfplots,pgf-pie,fontawesome,pifont,subfiles,multicol,enumerate}',
+            '\begin{document}$x$ \faHome \end{document}') | Set-Content -Encoding ascii goi.tex
+          pdflatex -interaction=nonstopmode goi.tex | Select-Object -Last 15
+          pdflatex --help | Select-String 'undump|fmt|ini|include-dir|output-dir|jobname|line-error'
+          exit 0
+      - name: Thử với tên tài khoản "Nguyễn Ấn"
+        run: python tests/thu_app.py
+      - name: Thử với tên tài khoản "Nguyen Van A"
+        if: always()
+        env:
+          A2TEX_TEN_THU: Nguyen Van A
+        run: python tests/thu_app.py

@@ -1,3 +1,4 @@
+# Đẩy lên nhánh kiem-tra: đóng gói và cài thử, không phát hành.
 # Đẩy lên main: đóng gói và chạy thử trên máy Windows.
 # Phiên bản trong studio/__init__.py chưa phát hành thì tạo bản phát hành v<phiên bản>.
 # Phiên bản đã phát hành rồi thì chỉ đóng gói thử.
@@ -5,14 +6,14 @@ name: Đóng gói A2Tex-Studio
 
 on:
   push:
-    branches: [main]
+    branches: [main, kiem-tra]
   workflow_dispatch:
 
 permissions:
   contents: write
 
 concurrency:
-  group: dong-goi
+  group: dong-goi-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
@@ -41,15 +42,6 @@ jobs:
           if (!(Get-ChildItem "${env:ProgramFiles(x86)}/Inno Setup */ISCC.exe" -ErrorAction SilentlyContinue)) { choco install innosetup -y --no-progress }
           python dong-goi/dong_goi.py phat-hanh
           if ($LASTEXITCODE -ne 0) { exit 1 }
-      - name: Cài thử rồi gỡ
-        timeout-minutes: 5
-        run: |
-          $v = python dong-goi/dong_goi.py phien-ban
-          Start-Process "dist/A2Tex-Studio-Setup-$v.exe" "/VERYSILENT /SUPPRESSMSGBOXES" -Wait
-          $d = "$env:LOCALAPPDATA/Programs/A2Tex-Studio"
-          & "$d/python/python.exe" "$d/khoi-dong.py" --tu-kiem
-          if ($LASTEXITCODE -ne 0) { exit 1 }
-          Start-Process "$d/unins000.exe" "/VERYSILENT" -Wait
       - uses: actions/upload-artifact@v4
         with:
           name: A2Tex-Studio
@@ -57,16 +49,85 @@ jobs:
             dist/*.exe
             dist/*.zip
             dist/latest.json
+            dist/ghi-chu.md
           if-no-files-found: error
+
+  cai-thu:
+    name: Cài thử, ${{ matrix.os }}
+    needs: windows
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: A2Tex-Studio
+      - name: Cài, mở, gỡ; lần hai vào thư mục có dấu và khoảng trắng
+        run: |
+          $bo = (Get-ChildItem A2Tex-Studio-Setup-*.exe).FullName
+          foreach ($d in "$env:LOCALAPPDATA\Programs\A2Tex-Studio", "C:\Users\Public\Nguyễn Ấn\A2Tex Studio") {
+            Start-Process $bo "/VERYSILENT /SUPPRESSMSGBOXES /DIR=`"$d`"" -Wait
+            & "$d\python\python.exe" "$d\khoi-dong.py" --tu-kiem
+            if ($LASTEXITCODE -ne 0) { throw "Không mở được app ở $d" }
+            Start-Process "$d\unins000.exe" "/VERYSILENT" -Wait
+            Start-Sleep 3
+            if (Test-Path "$d\app") { throw "Gỡ chưa sạch: $d" }
+          }
+          if (!(Test-Path "$env:APPDATA\A2Tex-Studio-Public\settings.json")) { throw "Gỡ app làm mất cài đặt" }
+      - name: Nâng cấp từ bản 1.0.0
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download v1.0.0 -R ${{ github.repository }} -p "*Setup*" -D cu
+          Start-Process (Get-ChildItem cu/*.exe).FullName "/VERYSILENT /SUPPRESSMSGBOXES" -Wait
+          $d = "$env:LOCALAPPDATA\Programs\A2Tex-Studio"
+          @'
+          import json, os, shutil, sys, tempfile
+          from pathlib import Path
+          cai, goi = Path(sys.argv[1]), Path(sys.argv[2])
+          sys.path.insert(0, str(cai / "app"))
+          from studio import __version__
+          from studio.core import cap_nhat as cn
+          assert __version__ == "1.0.0"
+          moi = json.loads((goi / "latest.json").read_text("utf-8"))
+          print("Môi trường khớp:", moi["moi_truong"] == json.loads((cai / "moi-truong.json").read_text())["ma"])
+          b = cn.kiem_tra(cai, tay=True)
+          print("Trên mạng:", b.phien_ban, b.ten)
+          cn.dat_ban_moi(cn.tai(b), cai)  # tải thật bản đang phát hành
+          assert (cai / "app-moi/main.py").is_file()
+          t = Path(tempfile.mkdtemp()) / "x.zip"  # rồi thay bằng bản sắp phát hành
+          shutil.copy(goi / moi["app"]["ten"], t)
+          cn.dat_ban_moi(t, cai)
+          '@ | Set-Content -Encoding utf8 nang.py
+          & "$d\python\python.exe" -X utf8 nang.py $d $PWD
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          & "$d\python\python.exe" "$d\khoi-dong.py" --tu-kiem
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          $v = (Get-Content latest.json -Encoding utf8 | ConvertFrom-Json).phien_ban
+          if (!(Select-String -Path "$d\app\studio\__init__.py" -SimpleMatch "`"$v`"")) { throw "Chưa lên bản $v" }
+          if (Test-Path "$d\ban-loi.txt") { throw "Bản mới bị lùi" }
+
+  phat-hanh:
+    needs: cai-thu
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: A2Tex-Studio
       - name: Phát hành
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
-          v=$(python dong-goi/dong_goi.py phien-ban | tr -d '\r')
+          v=$(jq -r .phien_ban latest.json)
           if gh release view "v$v" >/dev/null 2>&1; then
             echo "::notice::Bản $v đã phát hành. Tăng __version__ trong studio/__init__.py để ra bản mới."
           else
-            gh release create "v$v" "dist/A2Tex-Studio-Setup-$v.exe" "dist/A2Tex-Studio-app-$v.zip" dist/latest.json \
-              --target "$GITHUB_SHA" --title "A2Tex-Studio $v" --notes-file dist/ghi-chu.md --latest
+            gh release create "v$v" "A2Tex-Studio-Setup-$v.exe" "A2Tex-Studio-app-$v.zip" latest.json \
+              --target "$GITHUB_SHA" --title "A2Tex-Studio $v" --notes-file ghi-chu.md --latest
           fi

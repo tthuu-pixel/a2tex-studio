@@ -10,7 +10,10 @@ from pathlib import Path
 
 sys.stdout.reconfigure(encoding="utf-8")
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-T = Path(tempfile.mkdtemp()).resolve()
+# Tên tài khoản Windows có dấu và khoảng trắng. "Ấ" không có trong bảng mã 1252 lẫn 1258.
+GOC = Path(tempfile.mkdtemp()).resolve()
+T = GOC / os.environ.get("A2TEX_TEN_THU", "Nguyễn Ấn")
+T.mkdir()
 os.environ.update(A2TEX_CAI_DAT=str(T), APPDATA=str(T / "dl"), LOCALAPPDATA=str(T / "tam"))
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 (T / "dl").mkdir()
@@ -19,6 +22,7 @@ from PySide6.QtCore import QPointF, QTimer  # noqa: E402
 from PySide6.QtPdfWidgets import QPdfView  # noqa: E402
 from PySide6.QtWidgets import QApplication, QComboBox, QFileDialog, QMessageBox  # noqa: E402
 
+from studio import config  # noqa: E402
 from studio.core.txs_importer import ToolbarAction  # noqa: E402
 from studio.ui.main_window import MainWindow  # noqa: E402
 
@@ -36,6 +40,15 @@ def dat(ten, dung, them=""):
     global hong
     hong += not dung
     print("đạt " if dung else "HỎNG", ten, them if not dung else "", flush=True)
+    if not dung and "SyncTeX" in ten or not dung and "bấm vào" in ten:
+        import gzip
+        for x in Path(w.pdf_viewer.current_pdf_path).parent.glob("*.synctex.gz"):
+            print("   ", [d for d in gzip.decompress(x.read_bytes()).splitlines() if d.startswith(b"Input:") and b".tex" in d and b"texmf" not in d][:8], flush=True)
+    if not dung and "TikZ" in ten:
+        for x in [*config.get_local_cache_dir().rglob("tikz_preview*.log"), *config.get_local_cache_dir().rglob("preview.log")]:
+            print("   ", x.name, [d for d in x.read_text("utf-8", "replace").splitlines() if d.startswith("!") or ": " in d and "rror" in d][:6], flush=True)
+    if not dung:
+        print("      " + "\n      ".join(w.bottom_panel._messages.toPlainText()[-900:].splitlines()), flush=True)
 
 
 def cho(dieu_kien, s=170):
@@ -163,6 +176,9 @@ dat("một câu: dòng lỗi trỏ về tệp gốc", loi() == [("b1.tex", 10)],
 # ----- Main gọi bài bằng \\input, không có gói subfiles; chân trang vẽ bằng remember picture -----
 g2 = T / "Main kieu input"
 (g2 / "data").mkdir(parents=True)
+tam_dir = config.get_local_cache_dir()
+print("     thư mục tạm:", tam_dir)
+dat("thư mục tạm không có dấu", str(tam_dir).isascii())
 m2 = g2 / "main.tex"
 m2.write_text("""\\documentclass{article}
 \\usepackage{tikz}
@@ -187,6 +203,12 @@ r = dich("turbo", 0)
 dat("bài \\input: lần sau 1 lượt", r.startswith("✓") and "1 pass" in r, r)
 r = dich("turbo", 1)
 dat("bài \\input: một câu", r.startswith("✓"), r + str(loi()))
+d2 = g2 / "data" / "bài số 2.tex"
+d2.write_text("\\begin{bt}\nBa\n\\end{bt}\n\n\\begin{bt}\nBon\n\\end{bt}\n", encoding="utf-8")
+w.open_file(str(d2)).goto_line(6)
+r = dich("turbo", 0)
+dat("bài có tên tiếng Việt và khoảng trắng", r.startswith("✓") and "FMT" in r, r + str(loi()))
+dat("bài có tên tiếng Việt: SyncTeX đi về", di_ve(d2, 6) == ("bài số 2.tex", 6), str(di_ve(d2, 6)))
 w.open_file(str(m2))
 r = dich("turbo", 0)
 dat("đang mở chính tệp Main", r.startswith("✓"), r + str(loi()))
@@ -194,6 +216,79 @@ w.open_file(str(f0))
 r = dich("turbo", 0)
 dat("tệp có documentclass riêng không dùng Main đang chọn", r.startswith("✓") and "FMT" not in r, r + str(loi()))
 w.vault.remove_main(p2.id)
+
+# Dịch cả Main, đang mở bài khác, bấm vào chữ của bài có tên tiếng Việt.
+m4 = g2 / "main-khong-logo.tex"
+m4.write_text("\\documentclass{article}\n\\newtheorem{bt}{Bai}\n\\begin{document}\n\\input{data/bai1}\n"
+              "\\newpage\n\\input{data/bài số 2}\n\\end{document}\n", encoding="utf-8")
+p4 = w.vault.add_main(str(m4))
+w.settings.active_main_id = p4.id
+w._reload_main_combo()
+w.open_file(str(d2)).goto_line(1)
+w.open_file(str(d1))
+r = dich("turbo", 2)
+t = w.synctex.forward_search(str(d2), 6, 0, w.pdf_viewer.current_pdf_path, cwd=str(g2))
+if t:
+    w._on_inverse_sync(w.pdf_viewer.current_pdf_path, t.page, t.x + 3, t.y - 2)
+ed = w.current_editor()
+kq = (t and t.page, Path(ed.file_path).name, ed.textCursor().blockNumber() + 1)
+dat("cả Main: bấm vào bài khác có tên tiếng Việt", kq == (2, "bài số 2.tex", 6), f"{r} {kq}")
+w.vault.remove_main(p4.id)
+
+# ----- Dịch riêng khối tại con trỏ với từng môi trường -----
+g3 = T / "Moi truong"
+g3.mkdir()
+m3 = g3 / "main.tex"
+mt = "ex bt vd dang tomtat luuy note nx dl dn".split()
+m3.write_text("\\documentclass{article}\n\\usepackage{amsmath,tikz,multicol,enumerate}\n"
+              + "".join(f"\\newenvironment{{{x}}}[1][]{{\\par MO-{x}: }}{{\\par DONG-{x} }}\n" for x in mt)
+              + "\\newcommand{\\loigiai}[1]{\\par #1}\n\\begin{document}\n\\input{bai}\n\\end{document}\n", encoding="utf-8")
+nd, dong_cua = ["\\section{Dau}"], {}
+for x in mt:
+    nd += ["% \\begin{ex} dong chu thich", f"\\begin{{{x}}}", f"Noi dung {x} 50\\% xong"]
+    dong_cua[x] = len(nd)
+    nd += ["\\loigiai{", "\\begin{align*}", "a&=b", "\\end{align*}", "}", "%\\end{" + x + "}",
+           "\\begin{tikzpicture}\\draw (0,0)--(1,1);\\end{tikzpicture}", f"\\end{{{x}}}", ""]
+nd += ["\\begin{dang}", "Trong dang", "\\begin{multicols}{2}", "\\begin{ex}", "Cau trong cot", "\\end{ex}\\begin{bt}", "Sat nhau",
+       "\\end{bt}", "\\end{multicols}", "\\end{dang}", "", "\\begin{align*}", "x&=1", "\\end{align*}"]
+k0 = nd.index("Trong dang") + 1
+b3 = g3 / "bai.tex"
+b3.write_text("\n".join(nd) + "\n", encoding="utf-8")
+p3 = w.vault.add_main(str(m3))
+w.settings.active_main_id = p3.id
+w._reload_main_combo()
+
+
+def chu_pdf():
+    d = w.pdf_viewer._view.document()
+    return " ".join(d.getAllText(i).text() for i in range(d.pageCount()))
+
+
+def mot_khoi(ten, dong, co, khong=()):
+    w.open_file(str(b3)).goto_line(dong)
+    r = dich("turbo", 1)
+    c = chu_pdf()
+    dat(f"khối tại con trỏ: {ten}", r.startswith("✓") and all(x in c for x in co) and not any(x in c for x in khong), f"{r} | {c[:200]!r}")
+
+
+for x in mt:
+    mot_khoi(x, dong_cua[x], [f"MO-{x}:", f"DONG-{x}"], [f"MO-{y}:" for y in mt if y != x])
+    mot_khoi(f"{x}, con trỏ trong align* của lời giải", dong_cua[x] + 3, [f"MO-{x}:", f"DONG-{x}"])
+mot_khoi("ex nằm trong dang và multicols", k0 + 3, ["Cau trong cot"], ["Trong dang", "Sat nhau"])
+mot_khoi("bt viết liền sau ex trên một dòng", k0 + 5, ["Sat nhau"], ["Cau trong cot"])
+mot_khoi("dang chứa câu", k0, ["Trong dang", "Cau trong cot", "Sat nhau"], ["MO-tomtat:"])
+w.vault.remove_main(p3.id)
+
+# ----- .fmt hỏng hoặc của bản TeX khác -----
+prof = w.vault.add_main(str(main))
+w.settings.active_main_id = prof.id
+w._reload_main_combo()
+w.open_file(str(b1)).goto_line(10)
+b1.write_text(b1.read_text("utf-8").replace("\\lenhsai ", ""), encoding="utf-8")
+for t in config.get_local_cache_dir().rglob("main_*.fmt"):
+    t.write_bytes(b"hong")
+r = dich("turbo", 1)
+dat(".fmt hỏng: vẫn ra PDF", r.startswith("✓") or "vẫn ra PDF" in r, r)
 
 # ----- Thiếu TeX, tệp cũ, macro, xem trước -----
 w.settings.pdflatex_cmd = "khong-co-lenh-nay"
@@ -229,15 +324,24 @@ d.add(["một", "hai"], "Số", "n"); d.add("q", "Chữ", "c"); d.add(true, "Có
 if (d.exec() != null) editor.write(d.get("n") + d.get("c") + d.get("k"));"""))
 dat("macro TeXstudio có hộp nhập", ed.toPlainText() == "haiqtrue", ed.toPlainText())
 
-for tm in ("", str(goc)):
-    ed.setPlainText("\\begin{tikzpicture}\n\\draw (0,0) circle(1) node {$x^2$};\n\\end{tikzpicture}")
+bo = goc / "Bộ hình.tex"
+bo.write_text("\\tikzset{netdo/.style={red,thick}}\n", encoding="utf-8")
+for tm in ("", str(goc), "tikzset"):
+    if tm == "tikzset":
+        w.settings.tikzset_path, tm = str(bo), str(goc)
+        ed.setPlainText("\\begin{tikzpicture}\n\\draw[netdo] (0,0) circle(1);\n\\end{tikzpicture}")
+        ten_tm = "Tikzset có dấu"
+    else:
+        ten_tm = f"thư mục gốc {'có' if tm else 'trống'}"
+        ed.setPlainText("\\begin{tikzpicture}\n\\draw (0,0) circle(1) node {$x^2$};\n\\end{tikzpicture}")
     ed.selectAll()
     w._last_root_dir = tm
     w.preview_selection()
     cho(lambda: w._luong_xem and not w._luong_xem.isRunning())
     app.processEvents()
     s = w.bottom_panel._prev_status.text()
-    dat(f"xem trước TikZ (thư mục gốc {'có' if tm else 'trống'})", s == "OK" and not w.bottom_panel._prev_img.pixmap().isNull(), s)
+    dat("xem trước TikZ có dùng .fmt", any(config.get_local_cache_dir().rglob("tikz_preview_*.fmt")))
+    dat(f"xem trước TikZ ({ten_tm})", s == "OK" and not w.bottom_panel._prev_img.pixmap().isNull(), s)
 w.tikz_panel.store.save_user_item("Hình tròn", "Hình học", "tron", ed.toPlainText())
 w.tikz_panel.reload_library()
 w.tikz_panel._list.setCurrentRow(0)
@@ -251,6 +355,8 @@ dat("đóng app khi đang biên dịch", w.close())
 app.processEvents()
 dat("cài đặt được lưu", "b1.tex" in json.loads((T / "dl" / "A2Tex-Studio-Public" / "settings.json").read_text("utf-8"))["active_file"] or
     any("b1.tex" in x for x in json.loads((T / "dl" / "A2Tex-Studio-Public" / "settings.json").read_text("utf-8"))["open_files"]))
-shutil.rmtree(T, ignore_errors=True)
+shutil.rmtree(GOC, ignore_errors=True)
+if not str(T).isascii():
+    shutil.rmtree(config.get_local_cache_dir(), ignore_errors=True)
 print("Hỏng:", hong, "| thông báo:", hoi)
 sys.exit(bool(hong))

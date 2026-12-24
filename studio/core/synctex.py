@@ -41,19 +41,36 @@ _NUM_FIELD = {
 _DIEM_RE = re.compile(r"^[xgk$h(](\d+),(\d+):(-?\d+),(-?\d+)", re.M)
 
 
+def _khop_dau(ghi: str, tep: str) -> bool:
+    """TeX Live trên Windows ghi tên tệp theo bảng mã của máy, chữ có dấu thành "?", chữ khác hoặc vài byte lạ.
+    So phần không dấu, còn mỗi cụm chữ có dấu thì chấp nhận mọi cách ghi."""
+    if tep.isascii():
+        return False
+    mau = os.path.normpath(os.path.abspath(tep)).replace("\\", "/")
+    mau = re.sub(r"[^\x00-\x7f]+", lambda m: "\0%d\0" % (4 * len(m[0])), mau)
+    phan = mau.split("\0")
+    mau = "".join(f"[^/]{{0,{p}}}" if i % 2 else re.escape(p) for i, p in enumerate(phan))
+    return re.fullmatch(mau, os.path.normpath(ghi).replace("\\", "/"), re.I) is not None
+
+
 class SyncTexEngine:
     def __init__(self, synctex_cmd: str = "synctex") -> None:
         self.synctex_cmd = synctex_cmd
         self._da_doc: tuple = (None, "")
 
     def forward_search(
-        self,
-        tex_file: str,
-        line: int,
-        column: int,
-        pdf_file: str,
-        cwd: Optional[str] = None,
+        self, tex_file: str, line: int, column: int, pdf_file: str, cwd: Optional[str] = None
     ) -> Optional[ForwardSyncTarget]:
+        """Lệnh synctex trên Windows không nhận đường dẫn có dấu: khi nó không trả lời thì tự tìm."""
+        t = self._hoi_synctex(tex_file, line, column, pdf_file)
+        if t or not pdf_file or not Path(pdf_file).is_file():
+            return t
+        try:
+            return self._tim_toi(pdf_file, tex_file, line, cwd or "")
+        except (OSError, ValueError, EOFError):
+            return None
+
+    def _hoi_synctex(self, tex_file: str, line: int, column: int, pdf_file: str) -> Optional[ForwardSyncTarget]:
         if not pdf_file or not Path(pdf_file).is_file():
             return None
         tex_arg = tex_file.replace("\\", "/")
@@ -118,8 +135,8 @@ class SyncTexEngine:
     def _cung(a: str, b: str) -> bool:
         return os.path.normcase(os.path.abspath(a)) == os.path.normcase(os.path.abspath(b))
 
-    def _tim_gan(self, pdf_file: str, page: int, x: float, y: float, root_dir: str, tep: str) -> int:
-        """Dòng của tep có chữ gần (x, y) nhất trên trang, lệch dọc tối đa 15 pt. Không có thì 0."""
+    def _doc(self, pdf_file: str, tep: str, root_dir: str) -> tuple:
+        """Nội dung .synctex.gz, các số hiệu của tep trong đó, và hệ số đổi ra pt của PDF."""
         goc = Path(pdf_file).with_suffix(".synctex.gz")
         khoa = (str(goc), goc.stat().st_mtime_ns)
         if self._da_doc[0] != khoa:
@@ -128,14 +145,35 @@ class SyncTexEngine:
         the = {
             m[1]
             for m in re.finditer(r"^Input:(\d+):(.+)$", nd, re.M)
-            if self._cung(os.path.join(root_dir, m[2].strip()), tep)
+            if self._cung(os.path.join(root_dir, m[2].strip()), tep) or _khop_dau(os.path.join(root_dir, m[2].strip()), tep)
         }
         don_vi = re.search(r"^Unit:(\d+)", nd, re.M)
+        return nd, the, (int(don_vi[1]) if don_vi else 1) / 65781.76
+
+    def _tim_toi(self, pdf_file: str, tep: str, dong: int, root_dir: str) -> Optional[ForwardSyncTarget]:
+        """Chỗ trên PDF của dòng này trong tep, không có thì của dòng gần nhất phía sau (tối đa 40 dòng)."""
+        nd, the, k = self._doc(pdf_file, tep, root_dir)
+        tot = None
+        for m in _DIEM_RE.finditer(nd) if the else ():
+            lech = int(m[2]) - dong
+            if m[1] in the and 0 <= lech <= 40 and (tot is None or lech < tot[0]):
+                tot = (lech, m)
+                if not lech:
+                    break
+        if not tot:
+            return None
+        trang = 1
+        for t in re.finditer(r"^\{(\d+)$", nd[: tot[1].start()], re.M):
+            trang = int(t[1])
+        return ForwardSyncTarget(page=trang, x=int(tot[1][3]) * k, y=int(tot[1][4]) * k, width=0.0, height=0.0)
+
+    def _tim_gan(self, pdf_file: str, page: int, x: float, y: float, root_dir: str, tep: str) -> int:
+        """Dòng của tep có chữ gần (x, y) nhất trên trang, lệch dọc tối đa 15 pt. Không có thì 0."""
+        nd, the, k = self._doc(pdf_file, tep, root_dir)
         dau = re.search(rf"^\{{{page}$", nd, re.M)
-        if not the or not don_vi or not dau:
+        if not the or not dau:
             return 0
         cuoi = nd.find(f"\n}}{page}\n", dau.end())
-        k = int(don_vi[1]) / 65781.76  # đơn vị trong tệp -> pt của PDF
         tot = (15.0, 0.0, 0)
         for m in _DIEM_RE.finditer(nd, dau.end(), cuoi if cuoi > 0 else len(nd)):
             if m[1] in the:
@@ -195,4 +233,6 @@ class SyncTexEngine:
         p = Path(in_file)
         if not p.is_absolute() and root_dir:
             p = Path(root_dir) / p
+        if root_dir and not p.is_file():  # tên có dấu bị ghi sai bảng mã: tìm tệp thật trong thư mục tài liệu
+            p = next((f for f in Path(root_dir).rglob("*.tex") if _khop_dau(str(p), str(f))), p)
         return InverseSyncTarget(file_path=os.path.normpath(str(p)), line=line, column=col)

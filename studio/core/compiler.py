@@ -17,6 +17,7 @@ from PySide6.QtCore import QThread, Signal
 from studio.config import KHONG_HIEN_CONSOLE, get_build_cache_dir
 from studio.core.fmt_manager import FmtManager, extract_preamble_split
 from studio.core.log_parser import ParsedLog, parse_latex_log
+from studio.core.tex import moi_truong, tham_so
 from studio.core.main_vault import MainProfile, _make_profile_id
 
 TEN_TAM = "a2tex_runner"
@@ -75,37 +76,36 @@ class ViTriNguon:
         return (self.tam, self.dong_tam + k) if self._cung(tep, self.goc) and 0 <= k < self.so_dong else (tep, dong)
 
 
+_MT_RE = re.compile(r"\\(begin|end)\s*\{([^{}]+)\}")
+_CAU = {"ex", "bt", "vd"}
+
+
 def extract_current_question_block(text: str, cursor_line: int) -> Optional[Tuple[int, str]]:
-    """Return (first line, block) of the the \\begin{ex|bt|vd}...\\end{ex|bt|vd} surrounding cursor_line (1-indexed)."""
-    lines = text.splitlines()
-    if not lines:
-        return None
-    idx = max(0, min(len(lines) - 1, cursor_line - 1))
-    begin_re = re.compile(r"\\begin\{(ex|bt|vd)\}")
-    end_re = re.compile(r"\\end\{(ex|bt|vd)\}")
+    """Khối chứa con trỏ, trả về (dòng đầu, nội dung).
 
-    start = None
-    env_name = None
-    for i in range(idx, -1, -1):
-        m = begin_re.search(lines[i])
-        if m:
-            start = i
-            env_name = m.group(1)
-            break
-        if i < idx and end_re.search(lines[i]):
-            break
-    if start is None or env_name is None:
+    Trong ex, bt, vd thì lấy câu đó. Ngoài ra lấy môi trường ngoài cùng bao con trỏ
+    (dang, tomtat, luuy, dn, tikzpicture...). Không đọc \\begin, \\end nằm sau dấu %.
+    """
+    mo: list[Tuple[str, int, int]] = []  # (tên, dòng, vị trí) các môi trường chưa đóng
+    bao: list[Tuple[str, int, int, int]] = []  # (tên, dòng đầu, từ, đến), trong trước ngoài sau
+    vt = 0
+    for so, dong in enumerate(text.split("\n"), 1):
+        ma = re.split(r"(?<!\\)(?:\\\\)*%", dong, maxsplit=1)[0]
+        for m in _MT_RE.finditer(ma):
+            ten = m[2].strip()
+            if m[1] == "begin":
+                mo.append((ten, so, vt + m.start()))
+            elif any(x[0] == ten for x in mo):
+                while mo[-1][0] != ten:  # bỏ qua \\begin quên đóng
+                    mo.pop()
+                _, dau, tu = mo.pop()
+                if dau <= cursor_line <= so and ten != "document":
+                    bao.append((ten, dau, tu, vt + m.end()))
+        vt += len(dong) + 1
+    if not bao:
         return None
-
-    end_pat = re.compile(rf"\\end\{{{env_name}\}}")
-    end = None
-    for j in range(start, len(lines)):
-        if end_pat.search(lines[j]):
-            end = j
-            break
-    if end is None:
-        return None
-    return start + 1, "\n".join(lines[start : end + 1])
+    _, dau, tu, den = next((b for b in bao if b[0] in _CAU), bao[-1])
+    return dau, text[tu:den]
 
 
 def _rel_tex_path(target: Path, root: Path) -> str:
@@ -153,9 +153,7 @@ class TurboCompiler:
         draft: bool = False,
         synctex: bool = True,
     ) -> Tuple[int, str]:
-        cmd = [self.pdflatex_cmd]
-        if fmt_path is not None:
-            cmd.append(f"-fmt={fmt_path.stem}")
+        cmd = tham_so(self.pdflatex_cmd, fmt_path)
         cmd.extend(
             [
                 "-interaction=nonstopmode",
@@ -169,12 +167,6 @@ class TurboCompiler:
             cmd.append("-draftmode")
         cmd.append(str(tex_path))
 
-        env = os.environ.copy()
-        fmt_dir = str(fmt_path.parent) if fmt_path else ""
-        env["TEXINPUTS"] = os.pathsep.join((str(cwd), str(out_dir), fmt_dir, "")) + env.get("TEXINPUTS", "")
-        env["TEXFORMATS"] = fmt_dir + os.pathsep + env.get("TEXFORMATS", "")
-        env["max_print_line"] = "2000"  # TeX không ngắt đôi đường dẫn dài trong log
-
         proc = subprocess.run(
             cmd,
             creationflags=KHONG_HIEN_CONSOLE,
@@ -183,7 +175,7 @@ class TurboCompiler:
             text=True,
             encoding="utf-8",
             errors="replace",
-            env=env,
+            env=moi_truong(fmt_path, (cwd, out_dir)),
             timeout=180,
         )
         return proc.returncode, proc.stdout
@@ -270,6 +262,9 @@ class TurboCompiler:
         aux = out_dir / f"{TEN_TAM}.aux"
         aux_cu = aux.read_bytes() if aux.is_file() else b""
 
+        log_file = out_dir / f"{TEN_TAM}.log"
+        log_file.unlink(missing_ok=True)
+
         # Pass 1
         mode_label = {"turbo": "Siêu tốc", "fast": "Nhanh (Chuẩn)", "release": "Xuất bản"}.get(
             req.compile_mode, req.compile_mode
@@ -288,7 +283,10 @@ class TurboCompiler:
             synctex=True,
         )
         passes = 1
-        log_file = out_dir / f"{TEN_TAM}.log"
+        if used_fmt and not pdf_file.is_file():
+            # Có thể do .fmt chứ không do bài: dịch lại cách thường, còn lỗi thì đó mới là lỗi của bài.
+            emit(f"[FMT] Không ra PDF khi dùng .fmt, thử lại cách biên dịch chuẩn.")
+            return self.compile(replace(req, use_fmt_cache=False), on_log)
         log_text = log_file.read_text(encoding="utf-8", errors="replace") if log_file.is_file() else out1
         parsed = parse_latex_log(log_text, root_dir=str(root_dir))
 

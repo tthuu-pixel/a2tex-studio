@@ -4,7 +4,7 @@ Trình soạn thảo LaTeX cho giáo viên Toán trên Windows: biên dịch nha
 
 ## Cài đặt
 
-1. Cài [TeX Live](https://tug.org/texlive/) (cần `pdflatex` và `synctex` trong `PATH`).
+1. Cài [TeX Live](https://tug.org/texlive/) 2022 trở lên hoặc [MiKTeX](https://miktex.org/) (cần `pdflatex` và `synctex` trong `PATH`).
 2. Vào [Releases](https://github.com/tthuu-pixel/a2tex-studio/releases/latest), tải `A2Tex-Studio-Setup-<phiên bản>.exe` rồi chạy. Không cần quyền quản trị, không cần cài Python.
 3. Windows có thể báo "Windows protected your PC" vì bộ cài chưa có chữ ký số. Bấm *More info*, rồi *Run anyway*.
 

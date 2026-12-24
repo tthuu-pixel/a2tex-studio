@@ -17,6 +17,7 @@ from PySide6.QtGui import QImage, QPainter
 from PySide6.QtPdf import QPdfDocument
 
 from studio.config import KHONG_HIEN_CONSOLE, get_app_data_dir, get_build_cache_dir, get_tikz_thumb_dir
+from studio.core.tex import moi_truong, tham_so
 from studio.core.fmt_manager import FmtManager
 
 
@@ -247,13 +248,10 @@ def render_tikz_thumbnail(
     work_dir.mkdir(parents=True, exist_ok=True)
     tex_file = work_dir / "preview.tex"
 
-    env = os.environ.copy()
     if ok_fmt and fmt_path is not None:
         tex_src = "\\begin{document}\n" + body + "\n\\end{document}\n"
-        env["TEXFORMATS"] = str(fmt_path.parent) + os.pathsep + env.get("TEXFORMATS", "")
         cmd = [
-            pdflatex_cmd,
-            f"-fmt={fmt_path.stem}",
+            *tham_so(pdflatex_cmd, fmt_path),
             "-interaction=nonstopmode",
             f"-output-directory={work_dir}",
             str(tex_file),
@@ -268,8 +266,9 @@ def render_tikz_thumbnail(
             + body
             + "\n\\end{document}\n"
         )
+        fmt_path = None
         cmd = [
-            pdflatex_cmd,
+            *tham_so(pdflatex_cmd),
             "-interaction=nonstopmode",
             f"-output-directory={work_dir}",
             str(tex_file),
@@ -287,14 +286,17 @@ def render_tikz_thumbnail(
             text=True,
             encoding="utf-8",
             errors="replace",
-            env=env,
+            env=moi_truong(fmt_path),
             timeout=45,
         )
     except Exception as exc:
         return False, None, f"Lỗi pdflatex: {exc}"
 
     if not pdf_file.is_file():
-        return False, None, f"Không xuất được preview.pdf ({fmt_msg})"
+        nhat_ky = pdf_file.with_suffix(".log")
+        loi = nhat_ky.read_text("utf-8", "replace").splitlines() if nhat_ky.is_file() else []
+        loi = next((d[1:].strip() for d in loi if d.startswith("!")), fmt_msg)
+        return False, None, f"Không dựng được hình: {loi}"
 
     # Xuất ảnh bằng QtPdf có sẵn trong app, không cần pdftoppm.
     doc = QPdfDocument()
