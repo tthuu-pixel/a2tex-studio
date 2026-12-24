@@ -64,7 +64,7 @@ class SyncTexEngine:
             proc = subprocess.run(
                 cmd,
                 creationflags=KHONG_HIEN_CONSOLE,
-                cwd=cwd or str(Path(pdf_file).parent),
+                cwd=str(Path(pdf_file).parent),
                 capture_output=True,
                 text=True,
                 encoding="utf-8",
@@ -115,7 +115,7 @@ class SyncTexEngine:
             proc = subprocess.run(
                 cmd,
                 creationflags=KHONG_HIEN_CONSOLE,
-                cwd=root_dir or str(Path(pdf_file).parent),
+                cwd=str(Path(pdf_file).parent),
                 capture_output=True,
                 text=True,
                 encoding="utf-8",

@@ -1,0 +1,215 @@
+"""Mở app thật rồi biên dịch, nhảy SyncTeX, lưu tệp, chạy macro. Cần TeX Live."""
+
+import json
+import os
+import shutil
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+sys.stdout.reconfigure(encoding="utf-8")
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+T = Path(tempfile.mkdtemp()).resolve()
+os.environ.update(A2TEX_CAI_DAT=str(T), APPDATA=str(T / "dl"), LOCALAPPDATA=str(T / "tam"))
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+(T / "dl").mkdir()
+
+from PySide6.QtCore import QPointF, QTimer  # noqa: E402
+from PySide6.QtPdfWidgets import QPdfView  # noqa: E402
+from PySide6.QtWidgets import QApplication, QComboBox, QFileDialog, QMessageBox  # noqa: E402
+
+from studio.core.txs_importer import ToolbarAction  # noqa: E402
+from studio.ui.main_window import MainWindow  # noqa: E402
+
+app = QApplication([])
+QMessageBox.question = staticmethod(lambda *a: QMessageBox.Discard)
+hoi = []
+QMessageBox.information = QMessageBox.warning = staticmethod(lambda *a: hoi.append(a[2]))
+w = MainWindow()
+w.resize(1400, 800)
+w.show()
+hong = 0
+
+
+def dat(ten, dung, them=""):
+    global hong
+    hong += not dung
+    print("đạt " if dung else "HỎNG", ten, them if not dung else "", flush=True)
+
+
+def cho(dieu_kien, s=170):
+    t = time.time()
+    while not dieu_kien() and time.time() - t < s:
+        app.processEvents()
+        time.sleep(0.01)
+    return dieu_kien()
+
+
+def dich(che_do="turbo", pham_vi=0):
+    w._cb_scope.setCurrentIndex(pham_vi)
+    w.trigger_compile(che_do)
+    cho(lambda: not w._lbl_build.text().startswith("⏳") and not w._compile_worker.isRunning())
+    return w._lbl_build.text()
+
+
+def loi():
+    return [(Path(e.file_path).name, e.line) for e in w.bottom_panel._all_log_entries if e.severity == "error"]
+
+
+def di_ve(tep, dong):
+    """Mã -> PDF -> bấm đúng chỗ đó -> mã. Trả về tệp và dòng quay về."""
+    w.open_file(str(tep)).goto_line(1)
+    t = w.synctex.forward_search(*(w._vi_tri.ve_tam(str(tep), dong) if w._vi_tri else (str(tep), dong)), 0,
+                                 w.pdf_viewer.current_pdf_path, cwd=w._last_root_dir)
+    if not t:
+        return "không có PDF", 0
+    w._on_inverse_sync(w.pdf_viewer.current_pdf_path, t.page, t.x + 3, t.y - 2)
+    ed = w.current_editor()
+    return Path(ed.file_path).name, ed.textCursor().blockNumber() + 1
+
+
+# ----- Tệp chưa lưu -----
+f0 = T / "mới tạo.tex"
+QFileDialog.getSaveFileName = staticmethod(lambda *a: (str(f0), ""))
+w.current_editor().setPlainText("\\documentclass{article}\n\\begin{document}\nXin\n\\end{document}\n")
+r = dich()
+dat("tệp chưa lưu: hỏi chỗ lưu rồi biên dịch", r.startswith("✓") and f0.is_file(), r)
+
+# ----- Tệp riêng, không có Main -----
+f = T / "bài thử.tex"
+doan = "\n\n".join(f"Doan so {i}." for i in range(1, 9))
+f.write_text("\\documentclass{article}\n\\begin{document}\n" + doan + "\n\\newpage\n" + doan + "\n\\end{document}\n", encoding="utf-8")
+ed = w.open_file(str(f))
+r = dich()
+dat("tệp riêng", r.startswith("✓") and "2 trang" in r, r)
+dat("tệp riêng: SyncTeX đi về", di_ve(f, 23) == ("bài thử.tex", 23), str(di_ve(f, 23)))
+
+v = w.pdf_viewer._view
+for che_do in (QPdfView.ZoomMode.FitToWidth, QPdfView.ZoomMode.FitInView, QPdfView.ZoomMode.Custom):
+    v.setZoomMode(che_do)
+    v.setZoomFactor(1.5)
+    app.processEvents()
+    v.verticalScrollBar().setValue(0)
+    v.pageNavigator().jump(1, QPointF(0, 0))
+    app.processEvents()
+    y0 = v.verticalScrollBar().value()
+    tr, x, y = v._vi_tri_pdf(QPointF(v.viewport().width() / 2, 200))
+    rong = v.document().pagePointSize(0).width()
+    # Cuộn tới đầu trang 2 thì điểm trên cùng phải là y = 0 của trang 2.
+    tr0, _, yd = v._vi_tri_pdf(QPointF(v.viewport().width() / 2, 1))
+    cuon_ngang = v.horizontalScrollBar().maximum() > 0
+    dung = y0 > 0 and (cuon_ngang or abs(x - rong / 2) < 2) and (tr0 == 2 and yd < 8 or v.verticalScrollBar().value() == v.verticalScrollBar().maximum())
+    dat(f"tọa độ bấm trên PDF, {che_do.name}", dung, f"trang {tr0} y={yd:.1f} x={x:.1f}/{rong / 2:.1f}")
+
+ed.setPlainText("\\documentclass{article}\n\\begin{document}\nA\n\\lenhsai\n\\end{document}\n")
+ed.document().setModified(True)
+r = dich()
+dat("lỗi lệnh: đúng tệp, đúng dòng", loi() == [("bài thử.tex", 4)] and 4 in ed._error_lines and "1 lỗi" in r, f"{loi()} {r}")
+ed.setPlainText("\\documentclass{khongcolopnay}\n\\begin{document}a\\end{document}\n")
+ed.document().setModified(True)
+r = dich()
+dat("lỗi nặng: không lấy PDF cũ", r.startswith("✕"), r)
+
+# ----- Main + subfile + .fmt -----
+goc = T / "Tài liệu"
+(goc / "bai").mkdir(parents=True)
+main = goc / "Main-Thu.tex"
+main.write_text("""\\documentclass{article}
+\\usepackage{amsmath,tikz,subfiles}
+% chú thích
+\\newtheorem{ex}{Cau}
+
+\\begin{document}
+Mo dau
+
+\\subfile{bai/b1}
+
+Cuoi bai
+\\end{document}
+""", encoding="utf-8")
+b1 = goc / "bai" / "b1.tex"
+b1.write_text("""\\documentclass[../Main-Thu]{subfiles}
+\\begin{document}
+\\begin{ex}
+Cau mot
+\\end{ex}
+
+\\begin{ex}
+Cau hai
+
+dong cuoi
+\\end{ex}
+\\end{document}
+""", encoding="utf-8")
+prof = w.vault.add_main(str(main))
+w._reload_main_combo()
+ed = w.open_file(str(b1))
+for pv, ten in ((0, "subfile"), (1, "một câu"), (2, "cả Main")):
+    for cd in ("turbo", "release"):
+        w.open_file(str(b1)).goto_line(10)
+        r = dich(cd, pv)
+        dat(f"{ten}, {cd}", r.startswith("✓") and (("FMT" in r) == (cd == "turbo")), r + str(loi()))
+        dat(f"{ten}, {cd}: SyncTeX đi về", di_ve(b1, 10) == ("b1.tex", 10), str(di_ve(b1, 10)))
+    if pv == 2:
+        r = dich("turbo", pv)
+        dat("cả Main: SyncTeX về Main", di_ve(main, 11) == ("Main-Thu.tex", 11), str(di_ve(main, 11)))
+ed = w.open_file(str(b1))
+ed.goto_line(10)
+ed.insertPlainText("\\lenhsai ")
+r = dich("turbo", 1)
+dat("một câu: dòng lỗi trỏ về tệp gốc", loi() == [("b1.tex", 10)], str(loi()))
+
+# ----- Thiếu TeX, tệp cũ, macro, xem trước -----
+w.settings.pdflatex_cmd = "khong-co-lenh-nay"
+w.vault.remove_main(prof.id)
+w._reload_main_combo()
+r = dich()
+dat("thiếu pdflatex: báo rõ, không treo", r.startswith("✕") and "TeX Live" in w.bottom_panel._messages.toPlainText(), r)
+w.settings.pdflatex_cmd = "pdflatex"
+
+g = T / "cu.tex"
+g.write_bytes(b"caf\xe9\nhai\n")
+w.save_editor(w.open_file(str(g)))
+dat("lưu tệp không phải UTF-8 vẫn nguyên", g.read_bytes() == b"caf\xe9\nhai\n", str(g.read_bytes()))
+f.write_bytes("Tiếng Việt\r\nhai\r\n".encode())
+w.close_tab(next(i for i in range(w._tabs.count()) if w._tabs.widget(i).file_path == str(f)))
+w.save_editor(w.open_file(str(f)))
+dat("lưu tệp UTF-8 vẫn nguyên", f.read_bytes() == "Tiếng Việt\r\nhai\r\n".encode())
+
+ed = w.new_tab()
+
+
+def bam():
+    d = app.activeModalWidget()
+    if d:
+        d.findChild(QComboBox).setCurrentIndex(1)
+        d.accept()
+
+
+QTimer.singleShot(500, bam)
+w._run_toolbar_action(ToolbarAction("x", "x", kind="txs_script", payload="""%SCRIPT
+var d = new UniversalInputDialog(); d.setWindowTitle("A");
+d.add(["một", "hai"], "Số", "n"); d.add("q", "Chữ", "c"); d.add(true, "Có", "k");
+if (d.exec() != null) editor.write(d.get("n") + d.get("c") + d.get("k"));"""))
+dat("macro TeXstudio có hộp nhập", ed.toPlainText() == "haiqtrue", ed.toPlainText())
+
+for tm in ("", str(goc)):
+    ed.setPlainText("\\begin{tikzpicture}\n\\draw (0,0) circle(1) node {$x^2$};\n\\end{tikzpicture}")
+    ed.selectAll()
+    w._last_root_dir = tm
+    w.preview_selection()
+    cho(lambda: w._luong_xem and not w._luong_xem.isRunning())
+    app.processEvents()
+    s = w.bottom_panel._prev_status.text()
+    dat(f"xem trước TikZ (thư mục gốc {'có' if tm else 'trống'})", s == "OK", s)
+
+w.open_file(str(b1))
+w.trigger_compile("turbo")
+dat("đóng app khi đang biên dịch", w.close())
+app.processEvents()
+dat("cài đặt được lưu", "b1.tex" in json.loads((T / "dl" / "A2Tex-Studio-Public" / "settings.json").read_text("utf-8"))["active_file"] or
+    any("b1.tex" in x for x in json.loads((T / "dl" / "A2Tex-Studio-Public" / "settings.json").read_text("utf-8"))["open_files"]))
+shutil.rmtree(T, ignore_errors=True)
+print("Hỏng:", hong, "| thông báo:", hoi)
+sys.exit(bool(hong))

@@ -6,7 +6,7 @@ import os
 from pathlib import Path
 from typing import Dict, Optional
 
-from PySide6.QtCore import QByteArray, Qt, QTimer
+from PySide6.QtCore import QByteArray, Qt, QThread, QTimer
 from PySide6.QtGui import QAction, QKeySequence
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -30,14 +30,14 @@ from PySide6.QtWidgets import (
 
 from studio import __app_name__, __version__
 from studio.config import AppSettings
-from studio.core.compiler import CompileRequest, CompileResult, CompileWorker
+from studio.core.compiler import CompileRequest, CompileResult, CompileWorker, ViTriNguon
 from studio.core.fmt_manager import FmtManager
 from studio.core.macro_engine import MacroEngine
 from studio.core.main_vault import MainVault
 from studio.core.synctex import SyncTexEngine
 from studio.core.tikz_library import TikzItem, render_tikz_thumbnail
 from studio.core.txs_importer import ToolbarAction, ToolbarStore
-from studio.ui.cap_nhat import BoCapNhat
+from studio.ui.cap_nhat import BoCapNhat, Luong
 from studio.ui.bottom_panel import BottomPanel
 from studio.ui.latex_editor import LatexCodeEditor
 from studio.ui.main_vault_dialog import MainVaultDialog
@@ -56,13 +56,15 @@ class MainWindow(QMainWindow):
         self.synctex = SyncTexEngine(self.settings.synctex_cmd)
         self._compile_worker: Optional[CompileWorker] = None
         self._last_root_dir: str = self.settings.latex_root
+        self._vi_tri: Optional[ViTriNguon] = None
+        self._luong_xem: Optional[Luong] = None
 
         self.setWindowTitle(f"{__app_name__} v{__version__} — Turbo LaTeX IDE")
         self.resize(1520, 900)
 
         self._live_timer = QTimer(self)
         self._live_timer.setSingleShot(True)
-        self._live_timer.timeout.connect(lambda: self.trigger_compile("turbo"))
+        self._live_timer.timeout.connect(lambda: self.trigger_compile("turbo", mode_tu_dong=True))
 
         self._build_menus()
         self._build_statusbar()
@@ -324,12 +326,16 @@ class MainWindow(QMainWindow):
                 if os.path.normcase(os.path.abspath(w.file_path)) == norm:
                     self._tabs.setCurrentIndex(i)
                     return w
+        raw = p.read_bytes()
         try:
-            content = p.read_text(encoding="utf-8")
-        except UnicodeDecodeError:
-            content = p.read_text(encoding="utf-8", errors="replace")
+            content, bang_ma = raw.decode("utf-8"), "utf-8"
+        except UnicodeDecodeError:  # latin-1 giữ nguyên từng byte, lưu lại không mất chữ
+            content, bang_ma = raw.decode("latin-1"), "latin-1"
+            self.bottom_panel.append_message(f"[File] {p.name} không phải UTF-8, chữ có dấu có thể hiện sai.")
 
-        ed = self.new_tab(content, p.name)
+        ed = self.new_tab(content.replace("\r\n", "\n"), p.name)
+        ed.bang_ma = bang_ma
+        ed.xuong_dong = "\r\n" if b"\r\n" in raw else "\n"
         ed.file_path = str(p)
         ed.document().setModified(False)
         self._update_tab_title(ed)
@@ -348,7 +354,12 @@ class MainWindow(QMainWindow):
         if not ed.file_path:
             return self.save_editor_as(ed)
         try:
-            Path(ed.file_path).write_text(ed.toPlainText(), encoding="utf-8")
+            text = ed.toPlainText().replace("\n", ed.xuong_dong)
+            try:
+                raw = text.encode(ed.bang_ma)
+            except UnicodeEncodeError:
+                ed.bang_ma, raw = "utf-8", text.encode("utf-8")
+            Path(ed.file_path).write_bytes(raw)
             ed.document().setModified(False)
             self._update_tab_title(ed)
             return True
@@ -465,7 +476,7 @@ class MainWindow(QMainWindow):
         self._cb_scope.setCurrentIndex(1)
         self.trigger_compile("turbo")
 
-    def trigger_compile(self, mode: str = "turbo") -> None:
+    def trigger_compile(self, mode: str = "turbo", mode_tu_dong: bool = False) -> None:
         if self._compile_worker and self._compile_worker.isRunning():
             self.bottom_panel.append_message("[Build] Đang biên dịch, vui lòng chờ hoàn tất...")
             return
@@ -473,11 +484,14 @@ class MainWindow(QMainWindow):
         if not ed:
             QMessageBox.information(self, "Biên dịch", "Hãy mở một file .tex trước khi biên dịch.")
             return
-        if ed.file_path and ed.document().isModified():
-            self.save_editor(ed)
-
         prof = self._selected_main_profile()
         scope = self._cb_scope.currentData() or "subfile"
+        if ed.file_path:
+            if ed.document().isModified() and not self.save_editor(ed):
+                return
+        elif not (prof and scope in ("question", "main")):
+            if mode_tu_dong or not self.save_editor_as(ed):  # phải có tệp thì pdflatex mới chạy được
+                return
         req = CompileRequest(
             source_file=ed.file_path,
             source_text=ed.toPlainText(),
@@ -501,6 +515,7 @@ class MainWindow(QMainWindow):
 
     def _on_compile_finished(self, res: CompileResult) -> None:
         self._last_root_dir = res.tex_working_dir or self.settings.latex_root
+        self._vi_tri = res.vi_tri
         self.bottom_panel.set_parsed_log(res.parsed_log)
         self._on_main_changed()
 
@@ -521,8 +536,9 @@ class MainWindow(QMainWindow):
         if res.ok and res.pdf_path:
             self.pdf_viewer.load_pdf(res.pdf_path, preserve_page=True)
             fmt_tag = "FMT" if res.used_fmt else "Std"
+            n = res.parsed_log.error_count
             self._lbl_build.setText(
-                f"✓ {res.elapsed_sec:.2f}s ({fmt_tag}, {res.passes} pass, {res.parsed_log.page_count} trang)"
+                f"{f'⚠ {n} lỗi, vẫn ra PDF:' if n else '✓'} {res.elapsed_sec:.2f}s ({fmt_tag}, {res.passes} pass, {res.parsed_log.page_count} trang)"
             )
         else:
             self._lbl_build.setText(f"✕ Lỗi biên dịch ({res.parsed_log.error_count} lỗi)")
@@ -539,16 +555,24 @@ class MainWindow(QMainWindow):
         ed = self.current_editor()
         if not ed or not ed.file_path or not self.pdf_viewer.current_pdf_path:
             return
+        tep = ed.file_path
+        if self._vi_tri:
+            tep, line = self._vi_tri.ve_tam(tep, line)
         target = self.synctex.forward_search(
-            ed.file_path, line, col, self.pdf_viewer.current_pdf_path, cwd=self._last_root_dir
+            tep, line, col, self.pdf_viewer.current_pdf_path, cwd=self._last_root_dir
         )
         if target:
             self.pdf_viewer.jump_to_page(target.page, target.y)
 
     def _on_inverse_sync(self, pdf_path: str, page: int, x_pt: float, y_pt: float) -> None:
         target = self.synctex.inverse_search(pdf_path, page, x_pt, y_pt, root_dir=self._last_root_dir)
-        if target and target.file_path:
-            self.jump_to_file_line(target.file_path, target.line)
+        if not target:
+            return
+        tep, line = target.file_path, target.line
+        if self._vi_tri:
+            tep, line = self._vi_tri.ve_goc(tep, line)
+        if tep:
+            self.jump_to_file_line(tep, line)
 
     def jump_to_file_line(self, filepath: str, line: int) -> None:
         ed = self.open_file(filepath) if filepath and Path(filepath).is_file() else self.current_editor()
@@ -586,15 +610,22 @@ class MainWindow(QMainWindow):
             )
             return
         item = TikzItem("sel", "Selection", "Preview", "", sel, sel, "user")
-        ok, png_path, msg = render_tikz_thumbnail(
-            item,
+        if self._luong_xem and self._luong_xem.isRunning():
+            return
+        tuy_chon = dict(
             latex_root=self._last_root_dir,
             tikzset_path=self.settings.tikzset_path,
             pdflatex_cmd=self.settings.pdflatex_cmd,
             pdftoppm_cmd=self.settings.pdftoppm_cmd,
             force=True,
         )
-        self.bottom_panel.show_preview_image(str(png_path) if ok and png_path else None, msg)
+        self.bottom_panel.show_preview_image(None, "Đang dựng hình, lần đầu mất vài chục giây...")
+        self._luong_xem = Luong(lambda _: render_tikz_thumbnail(item, **tuy_chon), self)
+        self._luong_xem.xong.connect(
+            lambda kq: self.bottom_panel.show_preview_image(str(kq[1]) if kq[0] and kq[1] else None, kq[2])
+        )
+        self._luong_xem.loi.connect(lambda e: self.bottom_panel.show_preview_image(None, e))
+        self._luong_xem.start()
 
     def _on_tikzset_changed(self, path: str) -> None:
         self.settings.tikzset_path = path
@@ -737,6 +768,13 @@ class MainWindow(QMainWindow):
         if not self._hoi_luu_truoc_khi_dong():
             event.ignore()
             return
+        self._live_timer.stop()
+        for t in self.findChildren(QThread):  # luồng còn chạy lúc hủy cửa sổ làm app sập
+            if t.isRunning():
+                t.requestInterruption()
+                if not t.wait(3000):
+                    t.terminate()
+                    t.wait(1000)
         self.settings.open_files = [
             self._tabs.widget(i).file_path
             for i in range(self._tabs.count())

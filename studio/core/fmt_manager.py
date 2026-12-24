@@ -178,7 +178,7 @@ class FmtManager:
             str(dump_tex),
         ]
         env = os.environ.copy()
-        env["TEXINPUTS"] = f"{profile.root_dir};{self.fmt_dir};" + env.get("TEXINPUTS", "")
+        env["TEXINPUTS"] = os.pathsep.join((profile.root_dir, str(self.fmt_dir), "")) + env.get("TEXINPUTS", "")
 
         try:
             proc = subprocess.run(

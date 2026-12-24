@@ -15,7 +15,7 @@ from studio import __app_name__, __version__
 from studio.core import cap_nhat as cn
 
 
-class _Luong(QThread):
+class Luong(QThread):
     xong = Signal(object)
     loi = Signal(str)
     tien = Signal(int)
@@ -38,7 +38,7 @@ class BoCapNhat(QObject):
         self._ban: Optional[cn.BanMoi] = None
         self._san_sang = False  # đã tải xong, chỉ còn mở lại app
         self._bo_cai: Optional[Path] = None
-        self._luong: Optional[_Luong] = None
+        self._luong: Optional[Luong] = None
         self.nut = QPushButton()
         self.nut.setObjectName("PrimaryBtn")
         self.nut.clicked.connect(self._bam_nut)
@@ -55,8 +55,8 @@ class BoCapNhat(QObject):
     def _dang_chay(self) -> bool:
         return self._luong is not None and self._luong.isRunning()
 
-    def _chay(self, viec, xong, loi) -> _Luong:
-        self._luong = _Luong(viec, self)
+    def _chay(self, viec, xong, loi) -> Luong:
+        self._luong = Luong(viec, self)
         self._luong.xong.connect(xong)
         self._luong.loi.connect(loi)
         # Thoát app khi đang tải thì chờ luồng dừng, tránh Qt báo lỗi hủy luồng đang chạy.

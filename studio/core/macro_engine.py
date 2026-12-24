@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import re
+import json
 from typing import Any, Callable, List, Optional
 
 from PySide6.QtCore import QObject, Slot
@@ -22,78 +22,35 @@ from PySide6.QtWidgets import (
 from studio.core.txs_importer import ToolbarAction
 
 
-class _UniversalDialogBridge(QObject):
-    """Implements TeXstudio's UniversalInputDialog for QJSEngine scripts."""
-
-    def __init__(self, parent_widget: Optional[QWidget] = None) -> None:
-        super().__init__()
-        self._parent = parent_widget
-        self._title = "Nhập thông tin Macro"
-        self._fields: List[dict] = []
-        self._values: dict[str, Any] = {}
-
-    @Slot(str)
-    def setWindowTitle(self, title: str) -> None:
-        self._title = title
-
-    @Slot("QVariant", str, str)
-    def add3(self, default_val: Any, label: str, key: str) -> None:
-        self._fields.append({"val": default_val, "label": label, "key": key, "idx": 0})
-
-    @Slot("QVariant", str, str, int)
-    def add4(self, default_val: Any, label: str, key: str, idx: int) -> None:
-        self._fields.append({"val": default_val, "label": label, "key": key, "idx": idx})
-
-    @Slot(result="QVariant")
-    def execDialog(self) -> Any:
-        dlg = QDialog(self._parent)
-        dlg.setWindowTitle(self._title)
-        dlg.setMinimumWidth(420)
-        layout = QFormLayout(dlg)
-        widgets: List[tuple[str, QWidget]] = []
-
-        for f in self._fields:
-            val = f["val"]
-            label = f["label"] or f["key"]
-            key = f["key"] or label
-            if isinstance(val, (list, tuple)):
-                cb = QComboBox(dlg)
-                cb.addItems([str(x) for x in val])
-                if 0 <= f["idx"] < cb.count():
-                    cb.setCurrentIndex(f["idx"])
-                layout.addRow(label, cb)
-                widgets.append((key, cb))
-            elif isinstance(val, bool):
-                chk = QCheckBox(dlg)
-                chk.setChecked(val)
-                layout.addRow(label, chk)
-                widgets.append((key, chk))
-            else:
-                le = QLineEdit(str(val or ""), dlg)
-                layout.addRow(label, le)
-                widgets.append((key, le))
-
-        btns = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel, dlg)
-        btns.accepted.connect(dlg.accept)
-        btns.rejected.connect(dlg.reject)
-        layout.addRow(btns)
-
-        if dlg.exec() != QDialog.Accepted:
-            return None
-
-        self._values.clear()
-        for key, w in widgets:
-            if isinstance(w, QComboBox):
-                self._values[key] = w.currentText()
-            elif isinstance(w, QCheckBox):
-                self._values[key] = w.isChecked()
-            elif isinstance(w, QLineEdit):
-                self._values[key] = w.text()
-        return True
-
-    @Slot(str, result="QVariant")
-    def get(self, key: str) -> Any:
-        return self._values.get(key, "")
+def _hop_nhap(parent: Optional[QWidget], tieu_de: str, truong: List[dict]) -> Optional[dict]:
+    """Hộp nhập liệu cho UniversalInputDialog. Trả về None nếu bấm Cancel."""
+    dlg = QDialog(parent)
+    dlg.setWindowTitle(tieu_de)
+    dlg.setMinimumWidth(420)
+    layout = QFormLayout(dlg)
+    lay: dict[str, Callable[[], Any]] = {}
+    for f in truong:
+        val = f["val"]
+        if isinstance(val, list):
+            w = QComboBox(dlg)
+            w.addItems([str(x) for x in val])
+            w.setCurrentIndex(f["idx"] if 0 <= f["idx"] < len(val) else 0)
+            lay[f["key"]] = w.currentText
+        elif isinstance(val, bool):
+            w = QCheckBox(dlg)
+            w.setChecked(val)
+            lay[f["key"]] = w.isChecked
+        else:
+            w = QLineEdit("" if val is None else str(val), dlg)
+            lay[f["key"]] = w.text
+        layout.addRow(f["label"], w)
+    btns = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel, dlg)
+    btns.accepted.connect(dlg.accept)
+    btns.rejected.connect(dlg.reject)
+    layout.addRow(btns)
+    kq = {k: g() for k, g in lay.items()} if dlg.exec() == QDialog.Accepted else None
+    dlg.deleteLater()
+    return kq
 
 
 class _EditorBridge(QObject):
@@ -155,24 +112,28 @@ class _EditorBridge(QObject):
         res = QMessageBox.question(self._parent, "Xác nhận Macro", msg)
         return res == QMessageBox.Yes
 
-    @Slot(result=QObject)
-    def createDialog(self) -> QObject:
-        return _UniversalDialogBridge(self._parent)
+    @Slot(str, str, result=str)
+    def nhap(self, tieu_de: str, truong: str) -> str:
+        # Trao đổi bằng JSON: trả QObject của Python cho QJSEngine làm app tắt đột ngột.
+        return json.dumps(_hop_nhap(self._parent, tieu_de, json.loads(truong)), ensure_ascii=False)
 
 
 _JS_PRELUDE = """
 function UniversalInputDialog() {
-    var _d = __bridge.createDialog();
-    this.setWindowTitle = function(t) { _d.setWindowTitle(String(t)); };
+    var title = 'Nhập thông tin Macro', fields = [], values = {};
+    this.setWindowTitle = function(t) { title = String(t); };
     this.add = function(val, label, key, idx) {
-        if (arguments.length >= 4 && typeof idx === 'number') {
-            _d.add4(val, String(label || ''), String(key || label || ''), idx);
-        } else {
-            _d.add3(val, String(label || ''), String(key || label || ''));
-        }
+        var n = fields.length;
+        fields.push({val: val === undefined ? '' : val, label: String(label || key || ''),
+                     key: String(key || label || n), idx: typeof idx === 'number' ? idx : 0});
     };
-    this.exec = function() { return _d.execDialog(); };
-    this.get = function(k) { return _d.get(String(k)); };
+    this.exec = function() {
+        var r = JSON.parse(__bridge.nhap(title, JSON.stringify(fields)));
+        if (r === null) return null;
+        values = r;
+        return true;
+    };
+    this.get = function(k) { return k in values ? values[k] : ''; };
 }
 var editor = {
     text: function() { return __bridge.text(); },
@@ -260,7 +221,8 @@ class MacroEngine:
         engine.globalObject().setProperty("__bridge", engine.newQObject(bridge))
         engine.globalObject().setProperty("__fileName", getattr(editor_widget, "file_path", "") or "")
 
-        res = engine.evaluate(_JS_PRELUDE + "\n" + code)
+        engine.evaluate(_JS_PRELUDE)
+        res = engine.evaluate(code)
         if res.isError():
             msg = f"Lỗi chạy Macro JS (dòng {res.property('lineNumber').toInt()}): {res.toString()}"
             if on_message:

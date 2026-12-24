@@ -247,7 +247,7 @@ def render_tikz_thumbnail(
     env = os.environ.copy()
     if ok_fmt and fmt_path is not None:
         tex_src = "\\begin{document}\n" + body + "\n\\end{document}\n"
-        env["TEXFORMATS"] = f"{fmt_path.parent};" + env.get("TEXFORMATS", "")
+        env["TEXFORMATS"] = str(fmt_path.parent) + os.pathsep + env.get("TEXFORMATS", "")
         cmd = [
             pdflatex_cmd,
             f"-fmt={fmt_path.stem}",
@@ -273,11 +273,13 @@ def render_tikz_thumbnail(
         ]
 
     tex_file.write_text(tex_src, encoding="utf-8")
+    pdf_file = work_dir / "preview.pdf"
+    pdf_file.unlink(missing_ok=True)
     try:
         subprocess.run(
             cmd,
             creationflags=KHONG_HIEN_CONSOLE,
-            cwd=latex_root if Path(latex_root).is_dir() else str(work_dir),
+            cwd=latex_root if latex_root and Path(latex_root).is_dir() else str(work_dir),
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -288,7 +290,6 @@ def render_tikz_thumbnail(
     except Exception as exc:
         return False, None, f"Lỗi pdflatex: {exc}"
 
-    pdf_file = work_dir / "preview.pdf"
     if not pdf_file.is_file():
         return False, None, f"Không xuất được preview.pdf ({fmt_msg})"
 

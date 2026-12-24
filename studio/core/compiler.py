@@ -19,6 +19,8 @@ from studio.core.fmt_manager import FmtManager, extract_preamble_split
 from studio.core.log_parser import ParsedLog, parse_latex_log
 from studio.core.main_vault import MainProfile
 
+TEN_TAM = "a2tex_runner"
+
 
 @dataclass
 class CompileRequest:
@@ -44,10 +46,37 @@ class CompileResult:
     parsed_log: ParsedLog = field(default_factory=ParsedLog)
     raw_log: str = ""
     messages: list[str] = field(default_factory=list)
+    vi_tri: Optional["ViTriNguon"] = None
 
 
-def extract_current_question_block(text: str, cursor_line: int) -> Optional[str]:
-    """Extract the \\begin{ex|bt|vd}...\\end{ex|bt|vd} block surrounding cursor_line (1-indexed)."""
+@dataclass
+class ViTriNguon:
+    """Tệp chạy tạm chép nội dung từ tệp gốc: đổi số dòng qua lại giữa hai tệp."""
+
+    tam: str  # tệp chạy tạm
+    goc: str  # tệp người dùng đang soạn ("" nếu tệp tạm chỉ có \\subfile)
+    dong_tam: int = 0  # dòng dong_tam của tệp tạm ứng với dòng dong_goc của tệp gốc
+    dong_goc: int = 0
+    so_dong: int = 0
+
+    @staticmethod
+    def _cung(a: str, b: str) -> bool:
+        return bool(a and b) and os.path.normcase(os.path.abspath(a)) == os.path.normcase(os.path.abspath(b))
+
+    def ve_goc(self, tep: str, dong: int) -> Tuple[str, int]:
+        """Tệp tạm -> tệp gốc. Trả về ("", 0) nếu dòng đó không có trong tệp gốc."""
+        if not self._cung(tep, self.tam):
+            return tep, dong
+        k = dong - self.dong_tam
+        return (self.goc, self.dong_goc + k) if self.goc and 0 <= k < self.so_dong else ("", 0)
+
+    def ve_tam(self, tep: str, dong: int) -> Tuple[str, int]:
+        k = dong - self.dong_goc
+        return (self.tam, self.dong_tam + k) if self._cung(tep, self.goc) and 0 <= k < self.so_dong else (tep, dong)
+
+
+def extract_current_question_block(text: str, cursor_line: int) -> Optional[Tuple[int, str]]:
+    """Return (first line, block) of the the \\begin{ex|bt|vd}...\\end{ex|bt|vd} surrounding cursor_line (1-indexed)."""
     lines = text.splitlines()
     if not lines:
         return None
@@ -76,7 +105,7 @@ def extract_current_question_block(text: str, cursor_line: int) -> Optional[str]
             break
     if end is None:
         return None
-    return "\n".join(lines[start : end + 1])
+    return start + 1, "\n".join(lines[start : end + 1])
 
 
 def _rel_tex_path(target: Path, root: Path) -> str:
@@ -111,6 +140,8 @@ class TurboCompiler:
         cmd.extend(
             [
                 "-interaction=nonstopmode",
+                "-file-line-error",
+                f"-jobname={TEN_TAM}",
                 f"-synctex={'1' if synctex else '0'}",
                 f"-output-directory={out_dir}",
             ]
@@ -121,8 +152,9 @@ class TurboCompiler:
 
         env = os.environ.copy()
         fmt_dir = str(fmt_path.parent) if fmt_path else ""
-        env["TEXINPUTS"] = f"{cwd};{out_dir};{fmt_dir};" + env.get("TEXINPUTS", "")
-        env["TEXFORMATS"] = f"{fmt_dir};" + env.get("TEXFORMATS", "")
+        env["TEXINPUTS"] = os.pathsep.join((str(cwd), str(out_dir), fmt_dir, "")) + env.get("TEXINPUTS", "")
+        env["TEXFORMATS"] = fmt_dir + os.pathsep + env.get("TEXFORMATS", "")
+        env["max_print_line"] = "2000"  # TeX không ngắt đôi đường dẫn dài trong log
 
         proc = subprocess.run(
             cmd,
@@ -159,9 +191,8 @@ class TurboCompiler:
         elif src_path and src_path.parent.is_dir():
             root_dir = src_path.parent
         else:
-            return CompileResult(
-                False, None, "", 0.0, 0, False, messages=["Không xác định được file nguồn để biên dịch."]
-            )
+            emit("[Build] Không xác định được file nguồn để biên dịch.")
+            return CompileResult(False, None, "", 0.0, 0, False, messages=messages)
 
         # Create isolated shadow build directory
         job_key_raw = f"{profile.id if profile else 'standalone'}|{src_path}|{req.compile_scope}"
@@ -190,11 +221,14 @@ class TurboCompiler:
                 post_preamble = fmt_res.post_preamble
 
         # Prepare runner .tex file
+        vi_tri: Optional[ViTriNguon] = None
         if req.compile_scope == "main" and profile and profile.exists and not used_fmt:
             runner_tex = Path(profile.path)
+        elif not (profile and profile.exists):
+            runner_tex = src_path  # biên dịch thẳng tệp đang mở để SyncTeX và số dòng lỗi trỏ đúng tệp
         else:
-            runner_tex = out_dir / "a2tex_runner.tex"
-            body = self._build_runner_source(
+            runner_tex = out_dir / f"{TEN_TAM}.tex"
+            body, vi_tri = self._build_runner_source(
                 req=req,
                 src_path=src_path,
                 root_dir=root_dir,
@@ -202,6 +236,14 @@ class TurboCompiler:
                 post_preamble=post_preamble,
             )
             runner_tex.write_text(body, encoding="utf-8")
+            vi_tri.tam = str(runner_tex)
+
+        # Bỏ PDF lần trước: biên dịch hỏng mà còn PDF cũ thì sẽ bị tính là thành công.
+        pdf_file = out_dir / f"{TEN_TAM}.pdf"
+        try:
+            pdf_file.unlink(missing_ok=True)
+        except OSError as exc:
+            emit(f"[Build] Không xóa được PDF cũ: {exc}")
 
         # Pass 1
         mode_label = {"turbo": "Siêu tốc", "fast": "Nhanh (Chuẩn)", "release": "Xuất bản"}.get(
@@ -221,7 +263,7 @@ class TurboCompiler:
             synctex=True,
         )
         passes = 1
-        log_file = out_dir / f"{runner_tex.stem}.log"
+        log_file = out_dir / f"{TEN_TAM}.log"
         log_text = log_file.read_text(encoding="utf-8", errors="replace") if log_file.is_file() else out1
         parsed = parse_latex_log(log_text, root_dir=str(root_dir))
 
@@ -241,7 +283,6 @@ class TurboCompiler:
             log_text = log_file.read_text(encoding="utf-8", errors="replace") if log_file.is_file() else out2
             parsed = parse_latex_log(log_text, root_dir=str(root_dir))
 
-        pdf_file = out_dir / f"{runner_tex.stem}.pdf"
         ok = pdf_file.is_file() and pdf_file.stat().st_size > 0
         final_pdf = str(pdf_file) if ok else None
 
@@ -271,6 +312,7 @@ class TurboCompiler:
             parsed_log=parsed,
             raw_log=log_text,
             messages=messages,
+            vi_tri=vi_tri,
         )
 
     def _build_runner_source(
@@ -280,7 +322,7 @@ class TurboCompiler:
         root_dir: Path,
         used_fmt: bool,
         post_preamble: str,
-    ) -> str:
+    ) -> Tuple[str, ViTriNguon]:
         profile = req.main_profile
         header_parts: list[str] = []
 
@@ -293,13 +335,9 @@ class TurboCompiler:
             header_parts.append(dump_pre)
             if post_pre.strip():
                 header_parts.append(post_pre)
-        else:
-            # Standalone fallback
-            if src_path and src_path.is_file():
-                return src_path.read_text(encoding="utf-8", errors="replace")
-            return req.source_text
 
         header_parts.append("\\begin{document}")
+        vi_tri = ViTriNguon("", "", dong_tam="\n".join(header_parts).count("\n") + 2)
 
         if req.compile_scope == "main" and profile and profile.exists:
             # Extract original document body of Main
@@ -307,11 +345,18 @@ class TurboCompiler:
             m1 = re.search(r"\\begin\{document\}", main_txt)
             m2 = re.search(r"\\end\{document\}", main_txt)
             if m1 and m2:
-                header_parts.append(main_txt[m1.end() : m2.start()])
+                body = main_txt[m1.end() : m2.start()]
+                header_parts.append(body)
+                vi_tri.goc = str(profile.path)
+                vi_tri.dong_goc = main_txt.count("\n", 0, m1.end()) + 1
+                vi_tri.so_dong = body.count("\n") + 1
         elif req.compile_scope == "question":
             block = extract_current_question_block(req.source_text, req.cursor_line)
             if block:
-                header_parts.append(block)
+                vi_tri.dong_goc, body = block
+                header_parts.append(body)
+                vi_tri.goc = str(src_path) if src_path else ""
+                vi_tri.so_dong = body.count("\n") + 1
             elif src_path:
                 header_parts.append(f"\\subfile{{{_rel_tex_path(src_path, root_dir)}}}")
         else:
@@ -320,7 +365,7 @@ class TurboCompiler:
                 header_parts.append(f"\\subfile{{{_rel_tex_path(src_path, root_dir)}}}")
 
         header_parts.append("\\end{document}\n")
-        return "\n".join(header_parts)
+        return "\n".join(header_parts), vi_tri
 
 
 class CompileWorker(QThread):
@@ -333,5 +378,19 @@ class CompileWorker(QThread):
 
     def run(self) -> None:
         compiler = TurboCompiler(pdflatex_cmd=self.request.pdflatex_cmd)
-        res = compiler.compile(self.request, on_log=self.log_line.emit)
+        try:
+            res = compiler.compile(self.request, on_log=self.log_line.emit)
+        except FileNotFoundError:
+            res = self._hong(f"Không tìm thấy lệnh '{self.request.pdflatex_cmd}'. Hãy cài TeX Live rồi mở lại app.")
+        except subprocess.TimeoutExpired:
+            res = self._hong("Quá 180 giây chưa xong nên đã dừng.")
+        except Exception as exc:  # luồng phải luôn báo kết quả, nếu không giao diện chờ mãi
+            res = self._hong(f"{type(exc).__name__}: {exc}")
+        if res.vi_tri:
+            for e in res.parsed_log.entries:
+                e.file_path, e.line = res.vi_tri.ve_goc(e.file_path, e.line)
         self.finished_result.emit(res)
+
+    def _hong(self, chu: str) -> CompileResult:
+        self.log_line.emit(f"[Lỗi] {chu}")
+        return CompileResult(False, None, "", 0.0, 0, False, messages=[chu])

@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Optional
 
 from PySide6.QtCore import QBuffer, QIODevice, QPointF, Qt, Signal
+from PySide6.QtGui import QGuiApplication
 from PySide6.QtPdf import QPdfDocument, QPdfSearchModel
 from PySide6.QtPdfWidgets import QPdfView
 from PySide6.QtWidgets import (
@@ -32,20 +33,31 @@ class _SyncPdfView(QPdfView):
         if event.button() == Qt.LeftButton and (event.modifiers() & Qt.ControlModifier):
             doc = self.document()
             if doc and doc.pageCount() > 0:
-                nav = self.pageNavigator()
-                page_idx = nav.currentPage()
-                page_sz = doc.pagePointSize(page_idx)
-                zoom = max(0.1, self.zoomFactor())
-                # Approximate click in points relative to current page top-left
-                vp_w = self.viewport().width()
-                page_px_w = page_sz.width() * zoom * (self.logicalDpiX() / 72.0)
-                left_margin = max(0.0, (vp_w - page_px_w) / 2.0)
-                pt_per_px = 72.0 / (self.logicalDpiX() * zoom)
-                x_pt = max(0.0, (event.position().x() - left_margin) * pt_per_px)
-                y_pt = max(0.0, event.position().y() * pt_per_px)
-                self.ctrl_clicked_pdf.emit(page_idx + 1, x_pt, y_pt)
+                self.ctrl_clicked_pdf.emit(*self._vi_tri_pdf(event.position()))
                 return
         super().mousePressEvent(event)
+
+    def _vi_tri_pdf(self, pos: QPointF) -> tuple[int, float, float]:
+        """Điểm bấm -> (trang, x, y) theo pt. Tính lại cách QPdfView xếp trang vì Qt không cho biết."""
+        doc, m, vp = self.document(), self.documentMargins(), self.viewport().size()
+        dpi = QGuiApplication.primaryScreen().logicalDotsPerInch() / 72.0
+        co = []  # (rộng, cao, tỉ lệ px/pt) từng trang
+        for i in range(doc.pageCount()):
+            s = doc.pagePointSize(i)
+            if self.zoomMode() == QPdfView.ZoomMode.FitToWidth:
+                k = (vp.width() - m.left() - m.right()) / s.width()
+            elif self.zoomMode() == QPdfView.ZoomMode.FitInView:
+                k = min((vp.width() - m.left() - m.right()) / s.width(), (vp.height() - self.pageSpacing()) / s.height())
+            else:
+                k = self.zoomFactor() * dpi
+            co.append((s.width() * k, s.height() * k, k))
+        rong = max(max(c[0] for c in co) + m.left() + m.right(), vp.width())
+        x = pos.x() + self.horizontalScrollBar().value()
+        y = pos.y() + self.verticalScrollBar().value() - m.top()
+        for i, (w, h, k) in enumerate(co):
+            if y < h + self.pageSpacing() or i == len(co) - 1:
+                return i + 1, max(0.0, (x - (rong - w) / 2) / k), min(max(0.0, y / k), h / k)
+            y -= h + self.pageSpacing()
 
 
 class PdfViewerPanel(QWidget):

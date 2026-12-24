@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 from pathlib import Path
 from typing import Dict, List, Optional, Set, Tuple
@@ -162,6 +163,8 @@ class LatexCodeEditor(QPlainTextEdit):
     def __init__(self, file_path: str = "", parent=None) -> None:
         super().__init__(parent)
         self.file_path = file_path
+        self.bang_ma = "utf-8"
+        self.xuong_dong = os.linesep
         self._folded_starts: Set[int] = set()
         self._error_lines: Dict[int, str] = {}
         self._line_area = _LineNumberArea(self)

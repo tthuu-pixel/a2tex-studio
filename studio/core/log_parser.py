@@ -37,6 +37,7 @@ _RERUN_PATTERNS = (
 
 _PAGES_RE = re.compile(r"\((\d+)\s+pages?,\s+\d+\s+bytes\)", re.IGNORECASE)
 _LINE_ERR_RE = re.compile(r"^l\.(\d+)\s*(.*)$")
+_FILE_LINE_ERR_RE = re.compile(r"^(.+?\.[A-Za-z]{2,4}):(\d+): (.+)$")  # -file-line-error
 _WARN_LINE_RE = re.compile(r"on input line (\d+)", re.IGNORECASE)
 _BADBOX_RE = re.compile(r"^(Overfull|Underfull)\s+\\[hv]box.+at lines?\s+(\d+)", re.IGNORECASE)
 _FILE_OPEN_RE = re.compile(r"\((?:\"([^\"]+\.(?:tex|sty|cls))\"|([^\s()]+\.(?:tex|sty|cls)))")
@@ -83,14 +84,17 @@ def parse_latex_log(log_text: str, root_dir: str = "") -> ParsedLog:
         if not result.needs_rerun and any(p.search(line) for p in _RERUN_PATTERNS):
             result.needs_rerun = True
 
-        # TeX Error (`! ...`)
-        if line.startswith("! "):
-            err_msg = line[2:].strip()
-            err_line = 0
+        # TeX Error (`! ...` hoặc `tệp:dòng: ...`)
+        mf = _FILE_LINE_ERR_RE.match(line)
+        if mf or line.startswith("! "):
+            err_msg = (mf[3] if mf else line[2:]).strip()
+            err_line = int(mf[2]) if mf else 0
+            if mf:
+                current_file = _resolve(mf[1])
             for j in range(i + 1, min(i + 10, n)):
                 ml = _LINE_ERR_RE.match(lines[j])
                 if ml:
-                    err_line = int(ml.group(1))
+                    err_line = err_line or int(ml.group(1))
                     ctx = ml.group(2).strip()
                     if ctx:
                         err_msg = f"{err_msg}  ({ctx})"

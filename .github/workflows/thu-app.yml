@@ -1,0 +1,31 @@
+# Chạy app thật với TeX Live trên Windows: biên dịch, SyncTeX, macro, lưu tệp.
+name: Thử app với TeX Live
+
+on:
+  push:
+    branches: [main, kiem-tra]
+    paths: ['studio/**', 'main.py', 'tests/**', '.github/workflows/thu-app.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - run: pip install -r dong-goi/yeu-cau.txt
+      - uses: teatimeguest/setup-texlive-action@v3
+        with:
+          packages: >-
+            scheme-basic synctex wintools subfiles import vntex babel-vietnamese standalone xkeyval currfile
+            filehook gincltex svn-prov adjustbox collectbox varwidth preview pgf pgfplots tikz-3dplot tkz-euclide tkz-base tkz-tab
+            pgf-pie fontawesome mathtools amsmath amsfonts xcolor psnfss zapfding numprint xfp xstring
+      - run: python tests/thu_app.py
+        env:
+          PYTHONUTF8: 1
