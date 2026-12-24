@@ -8,7 +8,7 @@ import re
 import shutil
 import subprocess
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Callable, Optional, Tuple
 
@@ -17,7 +17,7 @@ from PySide6.QtCore import QThread, Signal
 from studio.config import KHONG_HIEN_CONSOLE, get_build_cache_dir
 from studio.core.fmt_manager import FmtManager, extract_preamble_split
 from studio.core.log_parser import ParsedLog, parse_latex_log
-from studio.core.main_vault import MainProfile
+from studio.core.main_vault import MainProfile, _make_profile_id
 
 TEN_TAM = "a2tex_runner"
 
@@ -118,6 +118,25 @@ def _rel_tex_path(target: Path, root: Path) -> str:
     return rel
 
 
+_LOP_RE = re.compile(r"^[^%\n]*?\\documentclass\s*(?:\[[^\]]*\])?\s*\{([^}]+)\}", re.M)
+
+
+def _chon_cach_dich(req: CompileRequest) -> CompileRequest:
+    """Khớp Main và phạm vi với tệp đang mở."""
+    src, prof = req.source_file, req.main_profile
+    if not src or not (prof and prof.exists):
+        prof = None if not (prof and prof.exists) else prof
+    elif os.path.normcase(os.path.abspath(src)) == os.path.normcase(os.path.abspath(prof.path)):
+        return req if req.compile_scope == "question" else replace(req, compile_scope="main")
+    m = _LOP_RE.search(req.source_text)
+    if m and m[1].strip() != "subfiles":  # tài liệu có \\documentclass riêng: không dùng Main đang chọn
+        prof = None
+        if req.compile_scope == "question" and src:
+            p = Path(src).resolve()
+            prof = MainProfile(id=_make_profile_id(str(p)), name=p.stem, path=str(p), root_dir=str(p.parent))
+    return replace(req, main_profile=prof)
+
+
 class TurboCompiler:
     """High-speed pdflatex orchestrator with .fmt caching and out-of-OneDrive shadow builds."""
 
@@ -182,6 +201,7 @@ class TurboCompiler:
             if on_log:
                 on_log(msg)
 
+        req = _chon_cach_dich(req)
         src_path = Path(req.source_file).resolve() if req.source_file else None
         profile = req.main_profile
 
@@ -199,7 +219,9 @@ class TurboCompiler:
         job_hash = hashlib.sha1(job_key_raw.encode("utf-8")).hexdigest()[:12]
         out_dir = get_build_cache_dir() / job_hash
         out_dir.mkdir(parents=True, exist_ok=True)
-        (out_dir / "ans").mkdir(exist_ok=True)
+        # TeX không tự tạo thư mục khi ghi ans/..., ansbook/... hay \include{data/...}
+        for ten in {"ans", "ansbook", *(d.name for d in root_dir.iterdir() if d.is_dir() and d.name[0] != ".")}:
+            (out_dir / ten).mkdir(exist_ok=True)
 
         # Decide whether to use .fmt precompiled format
         used_fmt = False
@@ -245,6 +267,9 @@ class TurboCompiler:
         except OSError as exc:
             emit(f"[Build] Không xóa được PDF cũ: {exc}")
 
+        aux = out_dir / f"{TEN_TAM}.aux"
+        aux_cu = aux.read_bytes() if aux.is_file() else b""
+
         # Pass 1
         mode_label = {"turbo": "Siêu tốc", "fast": "Nhanh (Chuẩn)", "release": "Xuất bản"}.get(
             req.compile_mode, req.compile_mode
@@ -267,9 +292,13 @@ class TurboCompiler:
         log_text = log_file.read_text(encoding="utf-8", errors="replace") if log_file.is_file() else out1
         parsed = parse_latex_log(log_text, root_dir=str(root_dir))
 
-        # Smart Pass 2 (only in fast/release when log asks for rerun)
-        if req.compile_mode != "turbo" and parsed.error_count == 0 and parsed.needs_rerun:
-            emit("[Build] Phát hiện cần Pass 2 (bảng đáp án / tham chiếu trang), đang chạy Pass 2...")
+        # Lượt 2 khi .aux đổi: hình "remember picture" (đầu trang, chân trang) không báo trong log.
+        # Siêu tốc chỉ chạy lượt 2 ở lần đầu, lúc chưa có .aux.
+        aux_doi = aux.is_file() and aux.read_bytes() != aux_cu
+        if parsed.error_count == 0 and (
+            (aux_doi or parsed.needs_rerun) if req.compile_mode != "turbo" else (aux_doi and not aux_cu)
+        ):
+            emit("[Build] Cần chạy lượt 2 (đầu trang, tham chiếu trang, bảng đáp án)...")
             rc2, out2 = self._run_pdflatex(
                 runner_tex,
                 cwd=root_dir,
@@ -315,6 +344,12 @@ class TurboCompiler:
             vi_tri=vi_tri,
         )
 
+    @staticmethod
+    def _lenh_nap(req: CompileRequest, src_path: Path, root_dir: Path) -> str:
+        """Tệp có \\documentclass{subfiles} thì \\subfile, tệp chỉ có nội dung thì \\input."""
+        lenh = "subfile" if _LOP_RE.search(req.source_text) else "input"
+        return f"\\{lenh}{{{_rel_tex_path(src_path, root_dir)}}}"
+
     def _build_runner_source(
         self,
         req: CompileRequest,
@@ -358,11 +393,11 @@ class TurboCompiler:
                 vi_tri.goc = str(src_path) if src_path else ""
                 vi_tri.so_dong = body.count("\n") + 1
             elif src_path:
-                header_parts.append(f"\\subfile{{{_rel_tex_path(src_path, root_dir)}}}")
+                header_parts.append(self._lenh_nap(req, src_path, root_dir))
         else:
             # subfile scope (default)
             if src_path:
-                header_parts.append(f"\\subfile{{{_rel_tex_path(src_path, root_dir)}}}")
+                header_parts.append(self._lenh_nap(req, src_path, root_dir))
 
         header_parts.append("\\end{document}\n")
         return "\n".join(header_parts), vi_tri

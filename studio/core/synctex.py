@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gzip
 import os
 import re
 import subprocess
@@ -37,9 +38,13 @@ _NUM_FIELD = {
 }
 
 
+_DIEM_RE = re.compile(r"^[xgk$h(](\d+),(\d+):(-?\d+),(-?\d+)", re.M)
+
+
 class SyncTexEngine:
     def __init__(self, synctex_cmd: str = "synctex") -> None:
         self.synctex_cmd = synctex_cmd
+        self._da_doc: tuple = (None, "")
 
     def forward_search(
         self,
@@ -96,12 +101,51 @@ class SyncTexEngine:
         return None
 
     def inverse_search(
-        self,
-        pdf_file: str,
-        page: int,
-        x_pt: float,
-        y_pt: float,
-        root_dir: str = "",
+        self, pdf_file: str, page: int, x_pt: float, y_pt: float, root_dir: str = "", dang_mo: str = ""
+    ) -> Optional[InverseSyncTarget]:
+        """Trang có logo chìm hay khung vẽ phủ kín thì synctex trả về tệp vẽ logo hoặc \\end{document}.
+        Khi kết quả không thuộc tệp đang mở thì tự tìm trong .synctex.gz chữ của tệp đó sát chỗ bấm."""
+        dau = self._tra(pdf_file, page, x_pt, y_pt, root_dir)
+        if not dang_mo or (dau and self._cung(dau.file_path, dang_mo)):
+            return dau
+        try:
+            dong = self._tim_gan(pdf_file, page, x_pt, y_pt, root_dir, dang_mo)
+        except (OSError, ValueError, EOFError):
+            dong = 0
+        return InverseSyncTarget(os.path.normpath(dang_mo), dong, 0) if dong else dau
+
+    @staticmethod
+    def _cung(a: str, b: str) -> bool:
+        return os.path.normcase(os.path.abspath(a)) == os.path.normcase(os.path.abspath(b))
+
+    def _tim_gan(self, pdf_file: str, page: int, x: float, y: float, root_dir: str, tep: str) -> int:
+        """Dòng của tep có chữ gần (x, y) nhất trên trang, lệch dọc tối đa 15 pt. Không có thì 0."""
+        goc = Path(pdf_file).with_suffix(".synctex.gz")
+        khoa = (str(goc), goc.stat().st_mtime_ns)
+        if self._da_doc[0] != khoa:
+            self._da_doc = (khoa, gzip.decompress(goc.read_bytes()).decode("utf-8", "replace"))
+        nd = self._da_doc[1]
+        the = {
+            m[1]
+            for m in re.finditer(r"^Input:(\d+):(.+)$", nd, re.M)
+            if self._cung(os.path.join(root_dir, m[2].strip()), tep)
+        }
+        don_vi = re.search(r"^Unit:(\d+)", nd, re.M)
+        dau = re.search(rf"^\{{{page}$", nd, re.M)
+        if not the or not don_vi or not dau:
+            return 0
+        cuoi = nd.find(f"\n}}{page}\n", dau.end())
+        k = int(don_vi[1]) / 65781.76  # đơn vị trong tệp -> pt của PDF
+        tot = (15.0, 0.0, 0)
+        for m in _DIEM_RE.finditer(nd, dau.end(), cuoi if cuoi > 0 else len(nd)):
+            if m[1] in the:
+                duoi = int(m[4]) * k  # đường chân chữ: chữ nằm phía trên
+                d = max(0.0, duoi - 9 - y, y - duoi - 3)
+                tot = min(tot, (d, abs(int(m[3]) * k - x), int(m[2])))
+        return tot[2]
+
+    def _tra(
+        self, pdf_file: str, page: int, x_pt: float, y_pt: float, root_dir: str
     ) -> Optional[InverseSyncTarget]:
         if not pdf_file or not Path(pdf_file).is_file():
             return None

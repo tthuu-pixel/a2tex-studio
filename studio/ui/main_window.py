@@ -564,7 +564,11 @@ class MainWindow(QMainWindow):
             self.pdf_viewer.jump_to_page(target.page, target.y)
 
     def _on_inverse_sync(self, pdf_path: str, page: int, x_pt: float, y_pt: float) -> None:
-        target = self.synctex.inverse_search(pdf_path, page, x_pt, y_pt, root_dir=self._last_root_dir)
+        ed = self.current_editor()
+        dang_mo = ed.file_path if ed else ""
+        if self._vi_tri and dang_mo:
+            dang_mo = self._vi_tri.tam if self._vi_tri._cung(dang_mo, self._vi_tri.goc) else dang_mo
+        target = self.synctex.inverse_search(pdf_path, page, x_pt, y_pt, self._last_root_dir, dang_mo)
         if not target:
             return
         tep, line = target.file_path, target.line

@@ -160,6 +160,41 @@ ed.insertPlainText("\\lenhsai ")
 r = dich("turbo", 1)
 dat("một câu: dòng lỗi trỏ về tệp gốc", loi() == [("b1.tex", 10)], str(loi()))
 
+# ----- Main gọi bài bằng \\input, không có gói subfiles; chân trang vẽ bằng remember picture -----
+g2 = T / "Main kieu input"
+(g2 / "data").mkdir(parents=True)
+m2 = g2 / "main.tex"
+m2.write_text("""\\documentclass{article}
+\\usepackage{tikz}
+\\newtheorem{bt}{Bai}
+\\AddToHook{shipout/background}{\\put(0,0){\\begin{tikzpicture}[remember picture,overlay]
+\\node at (current page.center) {LOGO};\\end{tikzpicture}}}
+\\begin{document}
+\\input{data/bai1}
+\\end{document}
+""", encoding="utf-8")
+d1 = g2 / "data" / "bai1.tex"
+d1.write_text("\\begin{bt}\nMot\n\\end{bt}\n\n\\begin{bt}\nHai\n\\end{bt}\n"
+              "\\newwrite\\da\\immediate\\openout\\da=ansbook/x.tex \\immediate\\closeout\\da\n", encoding="utf-8")
+p2 = w.vault.add_main(str(m2))
+w.settings.active_main_id = p2.id
+w._reload_main_combo()
+w.open_file(str(d1)).goto_line(6)
+r = dich("turbo", 0)
+dat("bài \\input: lần đầu chạy 2 lượt", r.startswith("✓") and "2 pass" in r, r + str(loi()))
+dat("bài \\input: SyncTeX đi về", di_ve(d1, 6) == ("bai1.tex", 6), str(di_ve(d1, 6)))
+r = dich("turbo", 0)
+dat("bài \\input: lần sau 1 lượt", r.startswith("✓") and "1 pass" in r, r)
+r = dich("turbo", 1)
+dat("bài \\input: một câu", r.startswith("✓"), r + str(loi()))
+w.open_file(str(m2))
+r = dich("turbo", 0)
+dat("đang mở chính tệp Main", r.startswith("✓"), r + str(loi()))
+w.open_file(str(f0))
+r = dich("turbo", 0)
+dat("tệp có documentclass riêng không dùng Main đang chọn", r.startswith("✓") and "FMT" not in r, r + str(loi()))
+w.vault.remove_main(p2.id)
+
 # ----- Thiếu TeX, tệp cũ, macro, xem trước -----
 w.settings.pdflatex_cmd = "khong-co-lenh-nay"
 w.vault.remove_main(prof.id)

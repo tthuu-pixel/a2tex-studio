@@ -2,6 +2,14 @@
 
 Mục của mỗi phiên bản hiện trong hộp thoại cập nhật của app và trên trang Releases.
 
+## 1.0.2
+
+- Bài gọi bằng \input (Main không có gói subfiles) giờ biên dịch được bằng F5. Tệp có \documentclass{subfiles} vẫn dùng \subfile như cũ.
+- Đang mở chính tệp Main thì F5 biên dịch cả tài liệu.
+- Tệp có \documentclass riêng thì biên dịch theo chính nó, không dùng Main đang chọn.
+- Đầu trang, chân trang hiện đủ ngay lần biên dịch đầu.
+- Ctrl+bấm lên chữ nằm trên logo chìm không còn mở tệp vẽ logo.
+
 ## 1.0.1
 
 - Biên dịch hỏng thì báo lỗi, không hiện lại PDF cũ như thành công.
