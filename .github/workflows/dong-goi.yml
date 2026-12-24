@@ -1,0 +1,72 @@
+# Đẩy lên main: đóng gói và chạy thử trên máy Windows.
+# Phiên bản trong studio/__init__.py chưa phát hành thì tạo bản phát hành v<phiên bản>.
+# Phiên bản đã phát hành rồi thì chỉ đóng gói thử.
+name: Đóng gói A2Tex-Studio
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: dong-goi
+  cancel-in-progress: false
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    env:
+      PYTHONUTF8: 1
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - run: pip install pefile
+      - name: Dựng bản chạy được
+        run: python dong-goi/dong_goi.py dung
+      - name: Thử cập nhật, quay lại bản cũ
+        run: dist/goi/python/python.exe tests/thu_cap_nhat.py
+      - name: Mở thử app
+        timeout-minutes: 3
+        run: |
+          dist/goi/python/python.exe dist/goi/khoi-dong.py --tu-kiem
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          if (!(Test-Path "$env:APPDATA/A2Tex-Studio-Public/settings.json")) { throw "App không ghi được cài đặt" }
+      - name: Tạo bộ cài
+        run: |
+          if (!(Get-ChildItem "${env:ProgramFiles(x86)}/Inno Setup */ISCC.exe" -ErrorAction SilentlyContinue)) { choco install innosetup -y --no-progress }
+          python dong-goi/dong_goi.py phat-hanh
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+      - name: Cài thử rồi gỡ
+        timeout-minutes: 5
+        run: |
+          $v = python dong-goi/dong_goi.py phien-ban
+          Start-Process "dist/A2Tex-Studio-Setup-$v.exe" "/VERYSILENT /SUPPRESSMSGBOXES" -Wait
+          $d = "$env:LOCALAPPDATA/Programs/A2Tex-Studio"
+          & "$d/python/python.exe" "$d/khoi-dong.py" --tu-kiem
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          Start-Process "$d/unins000.exe" "/VERYSILENT" -Wait
+      - uses: actions/upload-artifact@v4
+        with:
+          name: A2Tex-Studio
+          path: |
+            dist/*.exe
+            dist/*.zip
+            dist/latest.json
+          if-no-files-found: error
+      - name: Phát hành
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          v=$(python dong-goi/dong_goi.py phien-ban | tr -d '\r')
+          if gh release view "v$v" >/dev/null 2>&1; then
+            echo "::notice::Bản $v đã phát hành. Tăng __version__ trong studio/__init__.py để ra bản mới."
+          else
+            gh release create "v$v" "dist/A2Tex-Studio-Setup-$v.exe" "dist/A2Tex-Studio-app-$v.zip" dist/latest.json \
+              --target "$GITHUB_SHA" --title "A2Tex-Studio $v" --notes-file dist/ghi-chu.md --latest
+          fi
