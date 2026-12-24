@@ -20,12 +20,29 @@ jobs:
         with:
           python-version: '3.13'
       - run: pip install -r dong-goi/yeu-cau.txt
-      - uses: teatimeguest/setup-texlive-action@v3
+      - uses: actions/cache@v4
+        id: tex
         with:
-          packages: >-
-            scheme-basic synctex wintools subfiles import vntex babel-vietnamese standalone xkeyval currfile
-            filehook gincltex svn-prov adjustbox collectbox varwidth preview pgf pgfplots tikz-3dplot tkz-euclide tkz-base tkz-tab
-            pgf-pie fontawesome mathtools amsmath amsfonts xcolor psnfss zapfding numprint xfp xstring
+          path: C:\texlive
+          key: texlive-${{ hashFiles('.github/workflows/thu-app.yml') }}
+      - name: Cài TeX Live từ CTAN
+        if: steps.tex.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          $m = 'https://mirror.ctan.org/systems/texlive/tlnet'
+          curl.exe -fsSL --retry 5 -o tl.zip "$m/install-tl.zip"
+          Expand-Archive tl.zip tl
+          @('selected_scheme scheme-basic', 'TEXDIR C:/texlive', 'TEXMFLOCAL C:/texlive/texmf-local',
+            'TEXMFSYSVAR C:/texlive/texmf-var', 'TEXMFSYSCONFIG C:/texlive/texmf-config',
+            'tlpdbopt_install_docfiles 0', 'tlpdbopt_install_srcfiles 0', 'tlpdbopt_desktop_integration 0',
+            'tlpdbopt_file_assocs 0', 'tlpdbopt_w32_multi_user 0') | Set-Content -Encoding ascii tl.profile
+          & (Get-ChildItem tl/*/install-tl-windows.bat).FullName -no-gui -profile "$PWD/tl.profile"
+          & C:/texlive/bin/windows/tlmgr.bat install synctex wintools collection-latexrecommended subfiles import vntex `
+            standalone currfile filehook svn-prov adjustbox collectbox varwidth preview pgfplots tikz-3dplot tkz-euclide `
+            tkz-base tkz-tab pgf-pie fontawesome mathtools numprint xfp
+          exit 0
+      - run: echo C:/texlive/bin/windows >> $env:GITHUB_PATH
+      - run: where.exe pdflatex synctex pdftoppm
       - run: python tests/thu_app.py
         env:
           PYTHONUTF8: 1
