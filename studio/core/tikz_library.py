@@ -12,6 +12,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import List, Optional, Tuple
 
+from PySide6.QtCore import QSize, Qt
+from PySide6.QtGui import QImage, QPainter
+from PySide6.QtPdf import QPdfDocument
+
 from studio.config import KHONG_HIEN_CONSOLE, get_app_data_dir, get_build_cache_dir, get_tikz_thumb_dir
 from studio.core.fmt_manager import FmtManager
 
@@ -215,7 +219,6 @@ def render_tikz_thumbnail(
     latex_root: str = "",
     tikzset_path: str = "",
     pdflatex_cmd: str = "pdflatex",
-    pdftoppm_cmd: str = "pdftoppm",
     force: bool = False,
 ) -> Tuple[bool, Optional[Path], str]:
     """Render a TikZ item (pic or full tikzpicture) into a cached PNG thumbnail."""
@@ -293,18 +296,18 @@ def render_tikz_thumbnail(
     if not pdf_file.is_file():
         return False, None, f"Không xuất được preview.pdf ({fmt_msg})"
 
-    out_prefix = thumb_dir / key
-    try:
-        subprocess.run(
-            [pdftoppm_cmd, "-png", "-r", "140", "-singlefile", str(pdf_file), str(out_prefix)],
-            creationflags=KHONG_HIEN_CONSOLE,
-            capture_output=True,
-            text=True,
-            timeout=20,
-        )
-    except Exception as exc:
-        return False, None, f"Lỗi pdftoppm: {exc}"
-
-    if png_path.is_file():
-        return True, png_path, "OK"
-    return False, None, "Không tạo được ảnh PNG"
+    # Xuất ảnh bằng QtPdf có sẵn trong app, không cần pdftoppm.
+    doc = QPdfDocument()
+    if doc.load(str(pdf_file)) != QPdfDocument.Error.None_ or doc.pageCount() == 0:
+        return False, None, "Không đọc được PDF xem trước"
+    co = doc.pagePointSize(0) * (140 / 72)
+    anh = QImage(co.toSize().expandedTo(QSize(1, 1)), QImage.Format.Format_RGB32)
+    anh.fill(Qt.GlobalColor.white)
+    trang = doc.render(0, anh.size())
+    ve = QPainter(anh)
+    ve.drawImage(0, 0, trang)
+    ve.end()
+    doc.close()
+    if trang.isNull() or not anh.save(str(png_path)):
+        return False, None, "Không tạo được ảnh PNG"
+    return True, png_path, "OK"

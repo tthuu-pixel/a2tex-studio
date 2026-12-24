@@ -33,12 +33,11 @@ from studio.core.tikz_library import TikzItem, TikzLibraryStore, render_tikz_thu
 class _ThumbWorker(QThread):
     finished_thumb = Signal(str, bool, str, str)  # (item_id, ok, png_path, msg)
 
-    def __init__(self, item: TikzItem, tikzset_path: str, pdflatex_cmd: str, pdftoppm_cmd: str, parent=None) -> None:
+    def __init__(self, item: TikzItem, tikzset_path: str, pdflatex_cmd: str, parent=None) -> None:
         super().__init__(parent)
         self.item = item
         self.tikzset_path = tikzset_path
         self.pdflatex_cmd = pdflatex_cmd
-        self.pdftoppm_cmd = pdftoppm_cmd
 
     def run(self) -> None:
         ok, path, msg = render_tikz_thumbnail(
@@ -46,7 +45,6 @@ class _ThumbWorker(QThread):
             latex_root=str(Path(self.tikzset_path).parent) if self.tikzset_path else "",
             tikzset_path=self.tikzset_path,
             pdflatex_cmd=self.pdflatex_cmd,
-            pdftoppm_cmd=self.pdftoppm_cmd,
         )
         self.finished_thumb.emit(self.item.id, ok, str(path) if path else "", msg)
 
@@ -94,13 +92,11 @@ class TikzLibraryPanel(QWidget):
         self,
         tikzset_path: str = "",
         pdflatex_cmd: str = "pdflatex",
-        pdftoppm_cmd: str = "pdftoppm",
         parent=None,
     ) -> None:
         super().__init__(parent)
         self.tikzset_path = tikzset_path
         self.pdflatex_cmd = pdflatex_cmd
-        self.pdftoppm_cmd = pdftoppm_cmd
         self.store = TikzLibraryStore()
         self._all_items: List[TikzItem] = []
         self._filtered: List[TikzItem] = []
@@ -232,7 +228,7 @@ class TikzLibraryPanel(QWidget):
         self._prev_lbl.setPixmap(QPixmap())
         self._prev_lbl.setText("Đang render xem trước bằng tikz_preview.fmt...")
         self._worker = _ThumbWorker(
-            it, self.tikzset_path, self.pdflatex_cmd, self.pdftoppm_cmd, self
+            it, self.tikzset_path, self.pdflatex_cmd, self
         )
         self._worker.finished_thumb.connect(self._on_thumb_ready)
         self._worker.start()

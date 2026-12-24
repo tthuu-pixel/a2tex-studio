@@ -4,7 +4,7 @@ Trình soạn thảo LaTeX cho giáo viên Toán trên Windows: biên dịch nha
 
 ## Cài đặt
 
-1. Cài [TeX Live](https://tug.org/texlive/) (cần `pdflatex`, `synctex`, `pdftoppm` trong `PATH`).
+1. Cài [TeX Live](https://tug.org/texlive/) (cần `pdflatex` và `synctex` trong `PATH`).
 2. Vào [Releases](https://github.com/tthuu-pixel/a2tex-studio/releases/latest), tải `A2Tex-Studio-Setup-<phiên bản>.exe` rồi chạy. Không cần quyền quản trị, không cần cài Python.
 3. Windows có thể báo "Windows protected your PC" vì bộ cài chưa có chữ ký số. Bấm *More info*, rồi *Run anyway*.
 
@@ -36,5 +36,7 @@ Bản này lưu dữ liệu trong `data\` và không tự cập nhật.
 1. Tăng `__version__` trong `studio/__init__.py`, ví dụ `1.0.1`.
 2. Thêm mục `## 1.0.1` vào `NHAT-KY.md`.
 3. Đẩy lên `main`. GitHub Actions đóng gói, chạy thử trên Windows rồi đăng lên Releases.
+
+Mỗi lần đẩy, `tests/thu_app.py` chạy app thật với TeX Live trên Windows (tab Actions, mục "Thử app với TeX Live"). Muốn thử trước thì đẩy lên nhánh `kiem-tra`.
 
 Đẩy lên mà không tăng phiên bản thì chỉ đóng gói thử.

@@ -270,7 +270,6 @@ class MainWindow(QMainWindow):
         self.tikz_panel = TikzLibraryPanel(
             tikzset_path=self.settings.tikzset_path,
             pdflatex_cmd=self.settings.pdflatex_cmd,
-            pdftoppm_cmd=self.settings.pdftoppm_cmd,
             parent=self._tikz_dock,
         )
         self.tikz_panel.insert_snippet_requested.connect(self._insert_in_current)
@@ -616,7 +615,6 @@ class MainWindow(QMainWindow):
             latex_root=self._last_root_dir,
             tikzset_path=self.settings.tikzset_path,
             pdflatex_cmd=self.settings.pdflatex_cmd,
-            pdftoppm_cmd=self.settings.pdftoppm_cmd,
             force=True,
         )
         self.bottom_panel.show_preview_image(None, "Đang dựng hình, lần đầu mất vài chục giây...")

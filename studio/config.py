@@ -56,7 +56,6 @@ class AppSettings:
     latex_root: str = DEFAULT_LATEX_ROOT
     pdflatex_cmd: str = "pdflatex"
     synctex_cmd: str = "synctex"
-    pdftoppm_cmd: str = "pdftoppm"
     external_pdf_viewer: str = DEFAULT_EXTERNAL_PDF_VIEWER
     txs_profile_path: str = DEFAULT_TXS_PROFILE
     tikzset_path: str = ""
